@@ -11,12 +11,12 @@ const SUITS = [
 ];
 const RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
 const RANK_VALUES = Object.fromEntries(RANKS.map((rank, index) => [rank, index + 1]));
-const CARD_ASSETS = import.meta.glob("./assets/card-faces/*.svg", {
+const CARD_ASSETS = import.meta.glob("../bridge3-PlainCourt-super2-old-wider-split-aspect-BackGoodall/*.svg", {
   eager: true,
   query: "?url",
   import: "default",
 });
-const CARD_ASSET_DIR = "./assets/card-faces/";
+const CARD_ASSET_DIR = "../bridge3-PlainCourt-super2-old-wider-split-aspect-BackGoodall/";
 const CARD_BACK = CARD_ASSETS[`${CARD_ASSET_DIR}2B.svg`];
 const cardFace = (card) => {
   const suitCode = { spades: "S", hearts: "H", clubs: "C", diamonds: "D" }[card.suit];
@@ -142,6 +142,7 @@ function Card({ card, selected, illegalMove, hintedSource, hintedTarget, draggin
 }
 
 function App() {
+  const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia("(max-width: 760px)").matches);
   const [screen, setScreen] = useState("home");
   const [suitCount, setSuitCount] = useState(1);
   const [game, setGame] = useState(() => createGame(1));
@@ -162,6 +163,13 @@ function App() {
   const suppressClick = useRef(false);
   const flightRef = useRef([]);
   const levelStartedAt = useRef(Date.now());
+
+  useEffect(() => {
+    const mediaQuery = window.matchMedia("(max-width: 760px)");
+    const updateLayout = () => setMobileLayout(mediaQuery.matches);
+    mediaQuery.addEventListener("change", updateLayout);
+    return () => mediaQuery.removeEventListener("change", updateLayout);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -444,9 +452,11 @@ function App() {
       pileIndex,
       cardIndex,
       pointerId: event.pointerId,
+      pointerType: event.pointerType,
       startX: event.clientX,
       startY: event.clientY,
       moved: false,
+      scrolling: false,
     };
   };
 
@@ -456,6 +466,15 @@ function App() {
       if (!drag || drag.pointerId !== event.pointerId) return;
       if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 8) {
         drag.moved = true;
+        if (drag.pointerType === "touch" && Math.abs(event.clientX - drag.startX) > Math.abs(event.clientY - drag.startY)) {
+          drag.scrolling = true;
+          drag.board = document.querySelector(".board-scroll");
+          drag.startScrollLeft = drag.board?.scrollLeft ?? 0;
+        }
+      }
+      if (drag.scrolling) {
+        if (drag.board) drag.board.scrollLeft = drag.startScrollLeft - (event.clientX - drag.startX);
+        return;
       }
       if (drag.moved) setDragging({
         pileIndex: drag.pileIndex,
@@ -471,6 +490,11 @@ function App() {
       dragRef.current = null;
       setDragging(null);
       if (!drag.moved) return;
+      if (drag.scrolling) {
+        suppressClick.current = true;
+        window.setTimeout(() => { suppressClick.current = false; }, 350);
+        return;
+      }
 
       const targetElement = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-pile-index]");
       const targetPileIndex = targetElement ? Number(targetElement.dataset.pileIndex) : -1;
@@ -706,9 +730,9 @@ function App() {
                     key={pileIndex}
                     data-pile-index={pileIndex}
                     style={{
-                        minHeight: `calc(140cqw + ${pile
+                      minHeight: `calc(140cqw + ${pile
                         .slice(0, -1)
-                          .reduce((height, card) => height + (card.faceUp ? 22 : 14), 0)}cqw)`,
+                        .reduce((height, card) => height + (card.faceUp ? (mobileLayout ? 55 : 22) : (mobileLayout ? 32 : 14)), 0)}cqw)`,
                     }}
                     onClick={() => moveToEmptyPile(pileIndex)}
                     aria-label={`Column ${pileIndex + 1}`}
@@ -717,7 +741,7 @@ function App() {
                     {pile.map((card, cardIndex) => {
                       const top = pile
                         .slice(0, cardIndex)
-                        .reduce((height, stackedCard) => height + (stackedCard.faceUp ? 22 : 14), 0);
+                        .reduce((height, stackedCard) => height + (stackedCard.faceUp ? (mobileLayout ? 55 : 22) : (mobileLayout ? 32 : 14)), 0);
                       const canMoveFromHere = card.faceUp && isMovableRun(pile.slice(cardIndex));
                       return (
                         <Card
