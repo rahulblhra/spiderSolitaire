@@ -153,6 +153,7 @@ function App() {
   const [storageReady, setStorageReady] = useState(false);
   const [scoring, setScoring] = useState({ level: 1, total: 0, sequences: 0, seconds: 0, totalSeconds: 0, totalMoves: 0, gameOver: false });
   const [dragging, setDragging] = useState(null);
+  const [sequenceFlights, setSequenceFlights] = useState([]);
   const revealedIds = useRef(new Set(game.piles.flat().filter((card) => card.faceUp).map((card) => card.id)));
   const scoredRevealIds = useRef(new Set());
   const awardedRuns = useRef(new Set());
@@ -249,6 +250,23 @@ function App() {
     setMessage(`Sequence bonus +${points.toLocaleString()} (×${scoring.level})`);
     return points;
   };
+
+  const captureSequenceFlights = (runs, completedBefore, fallbackRect = null) => runs.flatMap((run, runIndex) => {
+    const targetNode = document.querySelector(`[data-sequence-slot="${completedBefore + runIndex}"]`);
+    const targetRect = targetNode?.getBoundingClientRect();
+    if (!targetRect) return [];
+    return run.flatMap((card, cardIndex) => {
+      const cardRect = document.querySelector(`[data-card-id="${card.id}"]`)?.getBoundingClientRect() || fallbackRect;
+      if (!cardRect) return [];
+      return [{
+        id: `${card.id}-${completedBefore + runIndex}`,
+        card,
+        start: { left: cardRect.left, top: cardRect.top, width: cardRect.width, height: cardRect.height },
+        target: { left: targetRect.left, top: targetRect.top, width: targetRect.width, height: targetRect.height },
+        delay: runIndex * run.length * 18 + cardIndex * 18,
+      }];
+    });
+  });
 
   const endGame = () => {
     if (gameOverProcessed.current) return;
@@ -354,6 +372,19 @@ function App() {
 
   const openSettings = () => setScreen("settings");
   const backToMenu = () => {
+    if (screen === "game" && !scoring.gameOver) {
+      const snapshot = {
+        game,
+        history,
+        scoring: { ...scoring, seconds: Math.floor((Date.now() - levelStartedAt.current) / 1000) },
+        suitCount,
+        revealedIds: [...revealedIds.current],
+        scoredRevealIds: [...scoredRevealIds.current],
+        awardedRuns: [...awardedRuns.current],
+      };
+      setSavedRun(snapshot);
+      writeGameData("activeRun", snapshot).catch(() => {});
+    }
     setHint(null);
     setSelected(null);
     setMessage("");
@@ -403,6 +434,7 @@ function App() {
     const revealed = revealTopCard(nextSource);
     nextGame.moves += 1;
     const { removedRuns, revealedCards } = clearCompletedRuns(nextGame);
+    setSequenceFlights(nextGame.completed === 8 ? [] : captureSequenceFlights(removedRuns, game.completed));
     setMessage("");
     rewardReveal(revealed);
     revealedCards.forEach(rewardReveal);
@@ -538,6 +570,36 @@ function App() {
     return () => window.cancelAnimationFrame(frame);
   }, [game]);
 
+  useLayoutEffect(() => {
+    if (!sequenceFlights.length) return undefined;
+    let cancelled = false;
+    const frame = window.requestAnimationFrame(() => {
+      const animations = sequenceFlights.flatMap((flight) => {
+        const node = document.querySelector(`[data-sequence-flight="${flight.id}"]`);
+        if (!node?.animate) return [];
+        const dx = flight.target.left - flight.start.left;
+        const dy = flight.target.top - flight.start.top;
+        return [node.animate(
+          [
+            { transform: "translate(0, 0) scale(1, 1)", opacity: 1 },
+            { transform: `translate(${dx}px, ${dy}px) scale(${flight.target.width / flight.start.width}, ${flight.target.height / flight.start.height})`, opacity: .65 },
+          ],
+          { duration: 460, delay: flight.delay, easing: "cubic-bezier(.2,.75,.25,1)", fill: "forwards" },
+        )];
+      });
+      if (!animations.length) {
+        setSequenceFlights([]);
+        return;
+      }
+      Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)))
+        .then(() => { if (!cancelled) setSequenceFlights([]); });
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+  }, [sequenceFlights]);
+
   const moveToEmptyPile = (pileIndex) => {
     if (selected) moveCards(selected.pileIndex, selected.cardIndex, pileIndex);
   };
@@ -558,6 +620,7 @@ function App() {
       : [];
     nextGame.moves += 1;
     const { removedRuns, revealedCards } = clearCompletedRuns(nextGame);
+    setSequenceFlights(nextGame.completed === 8 ? [] : captureSequenceFlights(removedRuns, game.completed, stockRect));
     dealt.forEach(rewardReveal);
     revealedCards.forEach(rewardReveal);
     rewardRuns(removedRuns);
@@ -669,6 +732,7 @@ function App() {
 
         <section className="game-panel">
           <div className="toolbar">
+            <button className="home-button" type="button" onClick={backToMenu}><span aria-hidden="true">←</span> Home</button>
             <div className="stats">
               <div className="stat"><span className="stat-label">RUN SCORE</span><strong>{scoring.total.toLocaleString()}</strong></div>
               <span className="stat-divider" />
@@ -703,7 +767,7 @@ function App() {
                 <span className="completed-label">COMPLETED SEQUENCES</span>
                 <div className="sequence-slots">
                   {Array.from({ length: 8 }, (_, index) => (
-                    <span className={`sequence-slot ${index < game.completed ? "sequence-complete" : ""}`} key={index}>
+                    <span className={`sequence-slot ${index < game.completed ? "sequence-complete" : ""}`} data-sequence-slot={index} key={index}>
                       {index < game.completed ? <span>♠</span> : <span className="slot-suit">K<br />A</span>}
                     </span>
                   ))}
@@ -714,9 +778,6 @@ function App() {
               <button className="hint-button" type="button" onClick={showHint} disabled={scoring.gameOver}>Hint</button>
               <button className="undo-button" type="button" onClick={undo} disabled={history.length === 0 || scoring.gameOver}>
                 <span aria-hidden="true">↶</span> Undo
-              </button>
-              <button className="new-game-button" type="button" onClick={() => newGame()}>
-                <span aria-hidden="true">＋</span> New game
               </button>
             </div>
           </div>
@@ -771,11 +832,23 @@ function App() {
             </div>
             {message && <div className="game-message" role="status">{message}</div>}
           </div>
+          {sequenceFlights.length > 0 && (
+            <div className="sequence-flight-layer" aria-hidden="true">
+              {sequenceFlights.map((flight) => (
+                <div
+                  className={`sequence-flight-card ${flight.card.color}`}
+                  data-sequence-flight={flight.id}
+                  key={flight.id}
+                  style={{ left: `${flight.start.left}px`, top: `${flight.start.top}px`, width: `${flight.start.width}px`, height: `${flight.start.height}px` }}
+                >
+                  <span className="card-rank">{flight.card.rank}</span>
+                  <span className="card-suit-corner">{flight.card.symbol}</span>
+                  <span className="card-large-suit">{flight.card.symbol}</span>
+                </div>
+              ))}
+            </div>
+          )}
 
-          <footer className="game-footer">
-            <span><span className="help-icon">i</span> Build down from King to Ace. Complete a same-suit run to clear it.</span>
-            <span className="footer-hint">Drag a run, or tap it to auto-move for max points.</span>
-          </footer>
         </section>
         <p className="page-footnote">Take your time. There’s always another move to find.</p>
       </section>
