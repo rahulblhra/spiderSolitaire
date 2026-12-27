@@ -106,15 +106,14 @@ function revealTopCard(pile) {
 }
 
 
-function Card({ card, selected, illegalMove, hintedSource, hintedTarget, dragging, dragOffset, pileIndex, onPointerDown, onClick, stackIndex, pileLength, top }) {
+function Card({ card, selected, illegalMove, hintedSource, hintedTarget, pileIndex, onPointerDown, onClick, stackIndex, pileLength, top }) {
   return (
     <button
       type="button"
-      className={`card ${card.faceUp ? "card-face-up" : "card-face-down"} ${card.color || ""} ${illegalMove ? "card-illegal" : ""} ${selected ? "card-selected" : ""} ${dragging ? "card-dragging" : ""} ${hintedSource ? "hint-source" : ""} ${hintedTarget ? "hint-target" : ""}`}
+      className={`card ${card.faceUp ? "card-face-up" : "card-face-down"} ${card.color || ""} ${illegalMove ? "card-illegal" : ""} ${selected ? "card-selected" : ""} ${hintedSource ? "hint-source" : ""} ${hintedTarget ? "hint-target" : ""}`}
       style={{
         top: `calc(${top}cqw)`,
-        zIndex: dragging ? 200 + stackIndex : stackIndex + 1,
-        transform: dragging ? `translate(${dragOffset.x}px, ${dragOffset.y}px)` : undefined,
+        zIndex: stackIndex + 1,
       }}
       data-pile-index={pileIndex}
       data-card-id={card.id}
@@ -152,7 +151,6 @@ function App() {
   const [savedRun, setSavedRun] = useState(null);
   const [storageReady, setStorageReady] = useState(false);
   const [scoring, setScoring] = useState({ level: 1, total: 0, sequences: 0, seconds: 0, totalSeconds: 0, totalMoves: 0, gameOver: false });
-  const [dragging, setDragging] = useState(null);
   const [sequenceFlights, setSequenceFlights] = useState([]);
   const revealedIds = useRef(new Set(game.piles.flat().filter((card) => card.faceUp).map((card) => card.id)));
   const scoredRevealIds = useRef(new Set());
@@ -493,6 +491,12 @@ function App() {
 
   const startCardDrag = (event, pileIndex, cardIndex) => {
     if (scoring.gameOver || !isMovableRun(game.piles[pileIndex].slice(cardIndex))) return;
+    const movingCards = game.piles[pileIndex].slice(cardIndex);
+    const nodes = movingCards.flatMap((card) => {
+      const node = document.querySelector(`[data-card-id="${card.id}"]`);
+      return node ? [{ node, originalTransform: node.style.transform, originalZIndex: node.style.zIndex }] : [];
+    });
+    try { event.currentTarget.setPointerCapture(event.pointerId); } catch {}
     dragRef.current = {
       pileIndex,
       cardIndex,
@@ -500,43 +504,72 @@ function App() {
       startX: event.clientX,
       startY: event.clientY,
       moved: false,
+      nodes,
+      frame: null,
+      dx: 0,
+      dy: 0,
     };
   };
 
   useEffect(() => {
+    const applyDragTransform = (drag) => {
+      drag.nodes.forEach(({ node }, index) => {
+        node.style.transform = `translate3d(${drag.dx}px, ${drag.dy}px, 0)`;
+        node.style.zIndex = String(200 + index);
+      });
+    };
+    const resetDragNodes = (drag) => {
+      if (drag.frame !== null) window.cancelAnimationFrame(drag.frame);
+      drag.nodes.forEach(({ node, originalTransform, originalZIndex }) => {
+        node.classList.remove("card-dragging");
+        node.style.transform = originalTransform;
+        node.style.zIndex = originalZIndex;
+      });
+    };
     const onPointerMove = (event) => {
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
       if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 8) {
         drag.moved = true;
+        drag.nodes.forEach(({ node }) => node.classList.add("card-dragging"));
       }
-      if (drag.moved) setDragging({
-        pileIndex: drag.pileIndex,
-        cardIndex: drag.cardIndex,
-        dx: event.clientX - drag.startX,
-        dy: event.clientY - drag.startY,
-      });
+      if (!drag.moved) return;
+      drag.dx = event.clientX - drag.startX;
+      drag.dy = event.clientY - drag.startY;
+      if (drag.frame === null) {
+        drag.frame = window.requestAnimationFrame(() => {
+          drag.frame = null;
+          applyDragTransform(drag);
+        });
+      }
     };
 
     const onPointerUp = (event) => {
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
       dragRef.current = null;
-      setDragging(null);
       if (!drag.moved) return;
+      if (drag.frame !== null) window.cancelAnimationFrame(drag.frame);
+      drag.frame = null;
+      drag.dx = event.clientX - drag.startX;
+      drag.dy = event.clientY - drag.startY;
+      applyDragTransform(drag);
 
       const targetElement = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-pile-index]");
       const targetPileIndex = targetElement ? Number(targetElement.dataset.pileIndex) : -1;
-      if (targetPileIndex < 0 || !moveCards(drag.pileIndex, drag.cardIndex, targetPileIndex)) {
+      const moved = targetPileIndex >= 0 && moveCards(drag.pileIndex, drag.cardIndex, targetPileIndex);
+      if (!moved) {
+        resetDragNodes(drag);
         setMessage("That run can’t be placed there. Drop it onto a card one rank higher or an empty column.");
       }
       suppressClick.current = true;
       window.setTimeout(() => { suppressClick.current = false; }, 350);
     };
 
-    const onPointerCancel = () => {
+    const onPointerCancel = (event) => {
+      const drag = dragRef.current;
+      if (drag && drag.pointerId === event.pointerId) resetDragNodes(drag);
       dragRef.current = null;
-      setDragging(null);
     };
 
     window.addEventListener("pointermove", onPointerMove);
@@ -815,8 +848,6 @@ function App() {
                           illegalMove={card.faceUp && !canMoveFromHere}
                           hintedSource={hint?.type === "move" && hint.source === pileIndex && cardIndex >= hint.cardIndex}
                           hintedTarget={hint?.type === "move" && hint.target === pileIndex && cardIndex === pile.length - 1}
-                          dragging={dragging?.pileIndex === pileIndex && cardIndex >= dragging.cardIndex}
-                          dragOffset={dragging ? { x: dragging.dx, y: dragging.dy } : { x: 0, y: 0 }}
                           onPointerDown={(event) => startCardDrag(event, pileIndex, cardIndex)}
                           selected={selected?.pileIndex === pileIndex && cardIndex >= selected.cardIndex}
                           onClick={(event) => {
