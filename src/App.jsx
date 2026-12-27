@@ -11,18 +11,12 @@ const SUITS = [
 ];
 const RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
 const RANK_VALUES = Object.fromEntries(RANKS.map((rank, index) => [rank, index + 1]));
-const CARD_ASSETS = import.meta.glob("../bridge3-PlainCourt-super2-old-wider-split-aspect-BackGoodall/*.svg", {
+const CARD_ASSETS = import.meta.glob("../bridge3-PlainCourt-super2-old-wider-split-aspect-BackGoodall/2B.svg", {
   eager: true,
   query: "?url",
   import: "default",
 });
-const CARD_ASSET_DIR = "../bridge3-PlainCourt-super2-old-wider-split-aspect-BackGoodall/";
-const CARD_BACK = CARD_ASSETS[`${CARD_ASSET_DIR}2B.svg`];
-const cardFace = (card) => {
-  const suitCode = { spades: "S", hearts: "H", clubs: "C", diamonds: "D" }[card.suit];
-  const rankCode = card.rank === "10" ? "T" : card.rank;
-  return CARD_ASSETS[`${CARD_ASSET_DIR}${rankCode}${suitCode}.svg`];
-};
+const CARD_BACK = Object.values(CARD_ASSETS)[0];
 
 
 function shuffle(cards) {
@@ -130,12 +124,15 @@ function Card({ card, selected, illegalMove, hintedSource, hintedTarget, draggin
       disabled={!card.faceUp}
       tabIndex={card.faceUp ? 0 : -1}
     >
-      <img
-        className={`card-art ${card.faceUp ? "card-face-art" : "card-back-art"}`}
-        src={card.faceUp ? cardFace(card) : CARD_BACK}
-        alt=""
-        draggable="false"
-      />
+      {card.faceUp ? (
+        <>
+          <span className="card-rank">{card.rank}</span>
+          <span className="card-suit-corner">{card.symbol}</span>
+          <span className="card-large-suit" aria-hidden="true">{card.symbol}</span>
+        </>
+      ) : (
+        <img className="card-art card-back-art" src={CARD_BACK} alt="" draggable="false" />
+      )}
       {stackIndex === pileLength - 1 && <span className="sr-only">Top card</span>}
     </button>
   );
@@ -732,7 +729,7 @@ function App() {
                     style={{
                       minHeight: `calc(140cqw + ${pile
                         .slice(0, -1)
-                        .reduce((height, card) => height + (card.faceUp ? (mobileLayout ? 55 : 22) : (mobileLayout ? 32 : 14)), 0)}cqw)`,
+                        .reduce((height, card) => height + (card.faceUp ? (mobileLayout ? 55 : 38) : (mobileLayout ? 32 : 14)), 0)}cqw)`,
                     }}
                     onClick={() => moveToEmptyPile(pileIndex)}
                     aria-label={`Column ${pileIndex + 1}`}
@@ -741,7 +738,7 @@ function App() {
                     {pile.map((card, cardIndex) => {
                       const top = pile
                         .slice(0, cardIndex)
-                        .reduce((height, stackedCard) => height + (stackedCard.faceUp ? (mobileLayout ? 55 : 22) : (mobileLayout ? 32 : 14)), 0);
+                        .reduce((height, stackedCard) => height + (stackedCard.faceUp ? (mobileLayout ? 55 : 38) : (mobileLayout ? 32 : 14)), 0);
                       const canMoveFromHere = card.faceUp && isMovableRun(pile.slice(cardIndex));
                       return (
                         <Card
