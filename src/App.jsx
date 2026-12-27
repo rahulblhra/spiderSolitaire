@@ -1,0 +1,783 @@
+﻿import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { calculateBoardScore, calculateLevelScore, calculateRevealPoints, calculateSequencePoints, calculateTimePenalty } from "./scoring.js";
+import { getBestMoveTarget, getBestScoringMove, hasScoringMove, isMovableRun } from "./gameRules.js";
+import { deleteGameData, readGameData, writeGameData } from "./persistence.js";
+
+const SUITS = [
+  { name: "spades", symbol: "♠", color: "black" },
+  { name: "hearts", symbol: "♥", color: "red" },
+  { name: "clubs", symbol: "♣", color: "black" },
+  { name: "diamonds", symbol: "♦", color: "red" },
+];
+const RANKS = ["A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K"];
+const RANK_VALUES = Object.fromEntries(RANKS.map((rank, index) => [rank, index + 1]));
+const CARD_ASSETS = import.meta.glob("./assets/card-faces/*.svg", {
+  eager: true,
+  query: "?url",
+  import: "default",
+});
+const CARD_ASSET_DIR = "./assets/card-faces/";
+const CARD_BACK = CARD_ASSETS[`${CARD_ASSET_DIR}2B.svg`];
+const cardFace = (card) => {
+  const suitCode = { spades: "S", hearts: "H", clubs: "C", diamonds: "D" }[card.suit];
+  const rankCode = card.rank === "10" ? "T" : card.rank;
+  return CARD_ASSETS[`${CARD_ASSET_DIR}${rankCode}${suitCode}.svg`];
+};
+
+
+function shuffle(cards) {
+  const shuffled = [...cards];
+  for (let index = shuffled.length - 1; index > 0; index -= 1) {
+    const swapIndex = Math.floor(Math.random() * (index + 1));
+    [shuffled[index], shuffled[swapIndex]] = [shuffled[swapIndex], shuffled[index]];
+  }
+  return shuffled;
+}
+
+function createGame(suitCount) {
+  const copiesPerSuit = 8 / suitCount;
+  const deck = [];
+  SUITS.slice(0, suitCount).forEach((suit) => {
+    for (let copy = 0; copy < copiesPerSuit; copy += 1) {
+      RANKS.forEach((rank) => {
+        deck.push({
+          id: `${suit.name}-${copy}-${rank}`,
+          rank,
+          value: RANK_VALUES[rank],
+          suit: suit.name,
+          symbol: suit.symbol,
+          color: suit.color,
+          faceUp: false,
+        });
+      });
+    }
+  });
+
+  const cards = shuffle(deck);
+  const piles = Array.from({ length: 10 }, (_, index) => {
+    const pileSize = index < 4 ? 6 : 5;
+    return cards.splice(0, pileSize).map((card, cardIndex) => ({
+      ...card,
+      faceUp: cardIndex === pileSize - 1,
+    }));
+  });
+
+  return {
+    piles,
+    stock: cards,
+    completed: 0,
+    moves: 0,
+    suitCount,
+  };
+}
+
+function copyGame(game) {
+  return {
+    ...game,
+    piles: game.piles.map((pile) => [...pile]),
+    stock: [...game.stock],
+  };
+}
+
+function clearCompletedRuns(game) {
+  const removedRuns = [];
+  game.piles = game.piles.map((pile) => {
+    const lastCards = pile.slice(-13);
+    if (
+      lastCards.length === 13 &&
+      lastCards[0].rank === "K" &&
+      lastCards[12].rank === "A" &&
+      lastCards.every((card, index) =>
+        card.faceUp &&
+        card.suit === lastCards[0].suit &&
+        (index === 0 || lastCards[index - 1].value === card.value + 1),
+      )
+    ) {
+      removedRuns.push(lastCards);
+      return pile.slice(0, -13);
+    }
+    return pile;
+  });
+  game.completed += removedRuns.length;
+  const revealedCards = game.piles.map(revealTopCard).filter(Boolean);
+  return { removedRuns, revealedCards };
+}
+
+function revealTopCard(pile) {
+  if (pile.length > 0 && !pile[pile.length - 1].faceUp) {
+    pile[pile.length - 1] = { ...pile[pile.length - 1], faceUp: true };
+    return pile[pile.length - 1];
+  }
+  return null;
+}
+
+
+function Card({ card, selected, illegalMove, hintedSource, hintedTarget, dragging, dragOffset, pileIndex, onPointerDown, onClick, stackIndex, pileLength, top }) {
+  return (
+    <button
+      type="button"
+      className={`card ${card.faceUp ? "card-face-up" : "card-face-down"} ${card.color || ""} ${illegalMove ? "card-illegal" : ""} ${selected ? "card-selected" : ""} ${dragging ? "card-dragging" : ""} ${hintedSource ? "hint-source" : ""} ${hintedTarget ? "hint-target" : ""}`}
+      style={{
+        top: `calc(${top}cqw)`,
+        zIndex: dragging ? 200 + stackIndex : stackIndex + 1,
+        transform: dragging ? `translate(${dragOffset.x}px, ${dragOffset.y}px)` : undefined,
+      }}
+      data-pile-index={pileIndex}
+      data-card-id={card.id}
+      onClick={onClick}
+      onPointerDown={onPointerDown}
+      aria-label={card.faceUp ? `${card.rank} of ${card.suit}` : "Face-down card"}
+      disabled={!card.faceUp}
+      tabIndex={card.faceUp ? 0 : -1}
+    >
+      <img
+        className={`card-art ${card.faceUp ? "card-face-art" : "card-back-art"}`}
+        src={card.faceUp ? cardFace(card) : CARD_BACK}
+        alt=""
+        draggable="false"
+      />
+      {stackIndex === pileLength - 1 && <span className="sr-only">Top card</span>}
+    </button>
+  );
+}
+
+function App() {
+  const [screen, setScreen] = useState("home");
+  const [suitCount, setSuitCount] = useState(1);
+  const [game, setGame] = useState(() => createGame(1));
+  const [history, setHistory] = useState([]);
+  const [selected, setSelected] = useState(null);
+  const [message, setMessage] = useState("");
+  const [hint, setHint] = useState(null);
+  const [bestScore, setBestScore] = useState(0);
+  const [savedRun, setSavedRun] = useState(null);
+  const [storageReady, setStorageReady] = useState(false);
+  const [scoring, setScoring] = useState({ level: 1, total: 0, sequences: 0, seconds: 0, totalSeconds: 0, totalMoves: 0, gameOver: false });
+  const [dragging, setDragging] = useState(null);
+  const revealedIds = useRef(new Set(game.piles.flat().filter((card) => card.faceUp).map((card) => card.id)));
+  const scoredRevealIds = useRef(new Set());
+  const awardedRuns = useRef(new Set());
+  const gameOverProcessed = useRef(false);
+  const dragRef = useRef(null);
+  const suppressClick = useRef(false);
+  const flightRef = useRef([]);
+  const levelStartedAt = useRef(Date.now());
+
+  useEffect(() => {
+    let active = true;
+    Promise.all([
+      readGameData("personalBest"),
+      readGameData("activeRun"),
+      readGameData("settings"),
+    ]).then(([storedBest, storedRun, settings]) => {
+      if (!active) return;
+      setBestScore(Number(storedBest) || 0);
+      setSavedRun(storedRun);
+      if (settings?.suitCount) setSuitCount(settings.suitCount);
+    }).catch(() => {
+      if (active) setMessage("Browser storage is unavailable; this run may not resume later.");
+    }).finally(() => {
+      if (active) setStorageReady(true);
+    });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (screen !== "game" || scoring.gameOver) return undefined;
+    const timer = window.setInterval(() => setScoring((current) => current.gameOver ? current : ({ ...current, seconds: Math.floor((Date.now() - levelStartedAt.current) / 1000) })), 1000);
+    return () => window.clearInterval(timer);
+  }, [screen]);
+
+  useEffect(() => {
+    if (!storageReady || screen !== "game" || scoring.gameOver) return undefined;
+    const snapshot = {
+      game,
+      history,
+      scoring,
+      suitCount,
+      revealedIds: [...revealedIds.current],
+      scoredRevealIds: [...scoredRevealIds.current],
+      awardedRuns: [...awardedRuns.current],
+    };
+    const timeout = window.setTimeout(() => {
+      writeGameData("activeRun", snapshot).then(() => setSavedRun(snapshot)).catch(() => {});
+    }, 250);
+    return () => window.clearTimeout(timeout);
+  }, [storageReady, screen, game, history, scoring, suitCount]);
+
+  const rewardReveal = (card) => {
+    if (!card || revealedIds.current.has(card.id)) return;
+    revealedIds.current.add(card.id);
+    scoredRevealIds.current.add(card.id);
+    const points = calculateRevealPoints(card);
+    setMessage(`Card revealed +${points}`);
+  };
+
+  const rewardRuns = (runs) => {
+    const eligible = runs.filter((run) => {
+      const key = run.map((card) => card.id).sort().join("|");
+      if (awardedRuns.current.has(key)) return false;
+      awardedRuns.current.add(key);
+      return true;
+    });
+    if (!eligible.length) return 0;
+    const points = eligible.reduce((sum, run) => sum + calculateSequencePoints(run, scoring.level), 0);
+    setScoring((current) => ({ ...current, sequences: current.sequences + points }));
+    setMessage(`Sequence bonus +${points.toLocaleString()} (×${scoring.level})`);
+    return points;
+  };
+
+  const endGame = () => {
+    if (gameOverProcessed.current) return;
+    gameOverProcessed.current = true;
+    const elapsed = Math.floor((Date.now() - levelStartedAt.current) / 1000);
+    const penalty = calculateTimePenalty(elapsed);
+    const finalized = calculateLevelScore(
+      calculateBoardScore(game.piles, scoredRevealIds.current, scoring.sequences, scoring.level).total,
+      0,
+      penalty,
+    );
+    const total = scoring.total + finalized;
+    const newBest = total > bestScore;
+    const finalTotalSeconds = scoring.totalSeconds + elapsed;
+    setScoring({ ...scoring, total, gameOver: true, finalScore: total, previousBest: bestScore, newBest, penalty, finalTotalSeconds });
+    if (newBest) {
+      setBestScore(total);
+      writeGameData("personalBest", total).catch(() => {});
+    }
+    writeGameData("lastResult", {
+      score: total,
+      levelsCompleted: scoring.level - 1,
+      sequencesCompleted: (scoring.level - 1) * 8 + game.completed,
+      moves: scoring.totalMoves,
+      totalSeconds: finalTotalSeconds,
+      newBest,
+    }).catch(() => {});
+    deleteGameData("activeRun").catch(() => {});
+    setSavedRun(null);
+    setScreen("gameover");
+    setMessage("Game over · No scoring moves remain");
+  };
+
+  const finishTurn = (nextGame) => {
+    const elapsed = Math.floor((Date.now() - levelStartedAt.current) / 1000);
+    setScoring((current) => ({ ...current, totalMoves: current.totalMoves + 1 }));
+    if (nextGame.completed === 8) {
+      flightRef.current = [];
+      const penalty = calculateTimePenalty(elapsed);
+      let finalized = 0;
+      setScoring((current) => {
+        finalized = calculateLevelScore(calculateBoardScore(nextGame.piles, scoredRevealIds.current, current.sequences, current.level).total, 0, penalty);
+        return { level: current.level + 1, total: current.total + finalized, sequences: 0, seconds: 0, totalSeconds: current.totalSeconds + elapsed, totalMoves: current.totalMoves, gameOver: false };
+      });
+      awardedRuns.current = new Set();
+      scoredRevealIds.current = new Set();
+      gameOverProcessed.current = false;
+      levelStartedAt.current = Date.now();
+      const nextLevelGame = createGame(suitCount);
+      revealedIds.current = new Set(nextLevelGame.piles.flat().filter((card) => card.faceUp).map((card) => card.id));
+      setGame(nextLevelGame);
+      setHistory([]);
+      setMessage(`Level complete · −${penalty} time · +${finalized.toLocaleString()} level score`);
+      return;
+    }
+    setGame(nextGame);
+  };
+
+  useEffect(() => {
+    if (
+      screen === "game" &&
+      !scoring.gameOver &&
+      game.stock.length < 10 &&
+      !hasScoringMove(game.piles, scoredRevealIds.current, scoring.sequences, scoring.level)
+    ) {
+      endGame();
+    }
+  }, [game, scoring.gameOver, scoring.sequences, scoring.level, screen]);
+  const newGame = (count = suitCount) => {
+    setSuitCount(count);
+    const freshGame = createGame(count);
+    setGame(freshGame);
+    setHistory([]);
+    setSelected(null);
+    setMessage("");
+    setHint(null);
+    setSavedRun(null);
+    setScoring({ level: 1, total: 0, sequences: 0, seconds: 0, totalSeconds: 0, totalMoves: 0, gameOver: false });
+    revealedIds.current = new Set(freshGame.piles.flat().filter((card) => card.faceUp).map((card) => card.id));
+    scoredRevealIds.current = new Set();
+    awardedRuns.current = new Set();
+    gameOverProcessed.current = false;
+    levelStartedAt.current = Date.now();
+    setScreen("game");
+  };
+
+  const continueGame = () => {
+    if (!savedRun) return;
+    setGame(savedRun.game);
+    setHistory(savedRun.history || []);
+    setScoring(savedRun.scoring);
+    setSuitCount(savedRun.suitCount || 1);
+    revealedIds.current = new Set(savedRun.revealedIds || []);
+    scoredRevealIds.current = new Set(savedRun.scoredRevealIds || []);
+    awardedRuns.current = new Set(savedRun.awardedRuns || []);
+    gameOverProcessed.current = false;
+    levelStartedAt.current = Date.now() - (savedRun.scoring.seconds || 0) * 1000;
+    setSelected(null);
+    setHint(null);
+    setMessage("");
+    setScreen("game");
+  };
+
+  const openSettings = () => setScreen("settings");
+  const backToMenu = () => {
+    setHint(null);
+    setSelected(null);
+    setMessage("");
+    setScreen("home");
+  };
+
+  const chooseSuitCount = (count) => {
+    setSuitCount(count);
+    writeGameData("settings", { suitCount: count }).catch(() => {});
+  };
+
+  const showHint = () => {
+    const move = getBestScoringMove(game.piles, scoredRevealIds.current, scoring.sequences, scoring.level);
+    if (move) {
+      setHint({ type: "move", ...move });
+      setMessage(`Best scoring move: column ${move.source + 1} to column ${move.target + 1} · +${move.gain.toLocaleString()}`);
+      return;
+    }
+    setHint({ type: "deal" });
+    setMessage(emptyColumnCount > 0
+      ? `Deal the next row after filling ${emptyColumnCount} empty ${emptyColumnCount === 1 ? "column" : "columns"}.`
+      : game.stock.length >= 10 ? "Deal the next row from the stock." : "No score-producing move remains.");
+  };
+
+  const saveHistory = () => {
+    setHistory((previous) => [...previous, copyGame(game)].slice(-100));
+  };
+
+  const moveCards = (sourcePileIndex, cardIndex, targetPileIndex) => {
+    if (sourcePileIndex === targetPileIndex || scoring.gameOver) return false;
+    const sourcePile = game.piles[sourcePileIndex];
+    const movingCards = sourcePile.slice(cardIndex);
+    const targetPile = game.piles[targetPileIndex];
+    if (!isMovableRun(movingCards)) return false;
+    if (targetPile.length && targetPile.at(-1).value !== movingCards[0].value + 1) return false;
+
+    flightRef.current = movingCards.flatMap((card) => {
+      const node = document.querySelector(`[data-card-id="${card.id}"]`);
+      if (!node) return [];
+      const rect = node.getBoundingClientRect();
+      return [{ id: card.id, left: rect.left, top: rect.top }];
+    });
+    setHint(null);
+
+    const nextGame = copyGame(game);
+    const nextSource = nextGame.piles[sourcePileIndex];
+    const moved = nextSource.splice(cardIndex);
+    nextGame.piles[targetPileIndex].push(...moved);
+    const revealed = revealTopCard(nextSource);
+    nextGame.moves += 1;
+    const { removedRuns, revealedCards } = clearCompletedRuns(nextGame);
+    setMessage("");
+    rewardReveal(revealed);
+    revealedCards.forEach(rewardReveal);
+    rewardRuns(removedRuns);
+    saveHistory();
+    finishTurn(nextGame);
+    setSelected(null);
+    return true;
+  };
+
+  const selectOrMove = (pileIndex, cardIndex) => {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      return;
+    }
+    const pile = game.piles[pileIndex];
+    if (!pile[cardIndex]?.faceUp || scoring.gameOver) return;
+
+    if (selected) {
+      if (selected.pileIndex === pileIndex && selected.cardIndex === cardIndex) {
+        setSelected(null);
+        return;
+      }
+      if (selected.pileIndex !== pileIndex && moveCards(selected.pileIndex, selected.cardIndex, pileIndex)) return;
+      const candidate = pile.slice(cardIndex);
+      if (isMovableRun(candidate)) {
+        setSelected({ pileIndex, cardIndex });
+        setMessage("That destination is unavailable. This run is selected instead.");
+      } else {
+        setMessage("Build down by rank. A same-suit run moves together.");
+      }
+      return;
+    }
+
+    const candidate = pile.slice(cardIndex);
+    if (!isMovableRun(candidate)) {
+      setMessage("Only a face-up same-suit run can move together. Try the card above the suit break.");
+      return;
+    }
+
+    const bestTarget = getBestMoveTarget(
+      game.piles,
+      pileIndex,
+      cardIndex,
+      scoredRevealIds.current,
+      scoring.sequences,
+      scoring.level,
+    );
+    if (bestTarget !== null) {
+      moveCards(pileIndex, cardIndex, bestTarget);
+      return;
+    }
+    setSelected({ pileIndex, cardIndex });
+    setMessage("No legal destination yet. Select a destination or drag this run.");
+  };
+
+  const startCardDrag = (event, pileIndex, cardIndex) => {
+    if (scoring.gameOver || !isMovableRun(game.piles[pileIndex].slice(cardIndex))) return;
+    dragRef.current = {
+      pileIndex,
+      cardIndex,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      moved: false,
+    };
+  };
+
+  useEffect(() => {
+    const onPointerMove = (event) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 8) {
+        drag.moved = true;
+      }
+      if (drag.moved) setDragging({
+        pileIndex: drag.pileIndex,
+        cardIndex: drag.cardIndex,
+        dx: event.clientX - drag.startX,
+        dy: event.clientY - drag.startY,
+      });
+    };
+
+    const onPointerUp = (event) => {
+      const drag = dragRef.current;
+      if (!drag || drag.pointerId !== event.pointerId) return;
+      dragRef.current = null;
+      setDragging(null);
+      if (!drag.moved) return;
+
+      const targetElement = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-pile-index]");
+      const targetPileIndex = targetElement ? Number(targetElement.dataset.pileIndex) : -1;
+      if (targetPileIndex < 0 || !moveCards(drag.pileIndex, drag.cardIndex, targetPileIndex)) {
+        setMessage("That run can’t be placed there. Drop it onto a card one rank higher or an empty column.");
+      }
+      suppressClick.current = true;
+      window.setTimeout(() => { suppressClick.current = false; }, 350);
+    };
+
+    const onPointerCancel = () => {
+      dragRef.current = null;
+      setDragging(null);
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("pointercancel", onPointerCancel);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("pointercancel", onPointerCancel);
+    };
+  }, [game, scoring, selected]);
+
+  useLayoutEffect(() => {
+    const flights = flightRef.current;
+    if (!flights.length) return;
+    flightRef.current = [];
+    const frame = window.requestAnimationFrame(() => {
+      for (const flight of flights) {
+        const node = document.querySelector(`[data-card-id="${flight.id}"]`);
+        if (!node?.animate) continue;
+        const destination = node.getBoundingClientRect();
+        node.animate(
+          [
+            { transform: `translate(${flight.left - destination.left}px, ${flight.top - destination.top}px)` },
+            { transform: "translate(0, 0)" },
+          ],
+          { duration: 260, delay: flight.delay || 0, easing: "cubic-bezier(.2,.75,.25,1)" },
+        );
+      }
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [game]);
+
+  const moveToEmptyPile = (pileIndex) => {
+    if (selected) moveCards(selected.pileIndex, selected.cardIndex, pileIndex);
+  };
+  const dealFromStock = () => {
+    if (game.stock.length < 10) return;
+    if (game.piles.some((pile) => pile.length === 0)) {
+      setMessage("Fill every empty column before dealing from the stock.");
+      return;
+    }
+
+    setHint(null);
+    const nextGame = copyGame(game);
+    const stockRect = document.querySelector(".stock-pile")?.getBoundingClientRect();
+    const dealt = [];
+    nextGame.piles = nextGame.piles.map((pile) => {
+      const card = { ...nextGame.stock.pop(), faceUp: true };
+      dealt.push(card);
+      return [...pile, card];
+    });
+    flightRef.current = stockRect
+      ? dealt.map((card, index) => ({ id: card.id, left: stockRect.left, top: stockRect.top, delay: index * 35 }))
+      : [];
+    nextGame.moves += 1;
+    const { removedRuns, revealedCards } = clearCompletedRuns(nextGame);
+    dealt.forEach(rewardReveal);
+    revealedCards.forEach(rewardReveal);
+    rewardRuns(removedRuns);
+    saveHistory();
+    finishTurn(nextGame);
+    setSelected(null);
+  };
+
+  const undo = () => {
+    if (history.length === 0 || scoring.gameOver) return;
+    setGame(history[history.length - 1]);
+    setHistory((previous) => previous.slice(0, -1));
+    setSelected(null);
+    setMessage("");
+  };
+
+  const remainingDeals = Math.floor(game.stock.length / 10);
+  const visibleFinalScore = scoring.finalScore ?? scoring.total + calculateLevelScore(
+    calculateBoardScore(game.piles, scoredRevealIds.current, scoring.sequences, scoring.level).total,
+    0,
+    calculateTimePenalty(Math.floor((Date.now() - levelStartedAt.current) / 1000)),
+  );
+  const emptyColumnCount = game.piles.filter((pile) => pile.length === 0).length;
+
+  if (screen === "home") {
+    return (
+      <main className="app-shell menu-shell">
+        <header className="topbar"><a className="brand" href="#" onClick={(event) => event.preventDefault()}><span className="brand-mark">♠</span><span>solitaire<span className="brand-accent">club</span></span></a></header>
+        <section className="menu-card">
+          <p className="eyebrow">A LITTLE BREAK, WELL PLAYED</p>
+          <h1>Spider Solitaire</h1>
+          <p className="subtitle">Build a run. Find your next move.</p>
+          <div className="best-score-card"><span>PERSONAL BEST</span><strong>{bestScore.toLocaleString()}</strong></div>
+          {savedRun && <button className="menu-button menu-button-secondary" type="button" onClick={continueGame}>Continue level {savedRun.scoring.level} <span>· score {calculateBoardScore(savedRun.game.piles, new Set(savedRun.scoredRevealIds || []), savedRun.scoring.sequences, savedRun.scoring.level).total.toLocaleString()}</span></button>}
+          <button className="menu-button menu-button-primary" type="button" onClick={() => newGame()}>Start new game</button>
+          <button className="menu-button menu-button-secondary" type="button" onClick={openSettings}>Settings <span>· {suitCount} {suitCount === 1 ? "suit" : "suits"}</span></button>
+          {!storageReady && <p className="menu-note">Loading saved game…</p>}
+          {message && <p className="menu-note" role="status">{message}</p>}
+        </section>
+      </main>
+    );
+  }
+
+  if (screen === "settings") {
+    return (
+      <main className="app-shell menu-shell">
+        <header className="topbar"><a className="brand" href="#" onClick={(event) => event.preventDefault()}><span className="brand-mark">♠</span><span>solitaire<span className="brand-accent">club</span></span></a></header>
+        <section className="menu-card settings-card">
+          <p className="eyebrow">PREFERENCES</p>
+          <h1>Settings</h1>
+          <p className="subtitle">Choose how many suits to play with.</p>
+          <div className="settings-options" aria-label="Choose number of suits">
+            {[1, 2, 4].map((count) => <button type="button" key={count} className={suitCount === count ? "difficulty-active" : ""} aria-pressed={suitCount === count} onClick={() => chooseSuitCount(count)}>{count} {count === 1 ? "suit" : "suits"}</button>)}
+          </div>
+          <button className="menu-button menu-button-primary" type="button" onClick={backToMenu}>Back to menu</button>
+        </section>
+      </main>
+    );
+  }
+
+  if (screen === "gameover") {
+    return (
+      <main className="app-shell menu-shell">
+        <header className="topbar"><a className="brand" href="#" onClick={(event) => event.preventDefault()}><span className="brand-mark">♠</span><span>solitaire<span className="brand-accent">club</span></span></a></header>
+        <section className="menu-card result-card">
+          <p className="eyebrow">RUN COMPLETE</p>
+          <h1>Game over</h1>
+          <p className="subtitle">No score-increasing moves remain.</p>
+          <div className="result-score"><span>YOUR SCORE</span><strong>{(scoring.finalScore ?? visibleFinalScore).toLocaleString()}</strong></div>
+          <div className="result-stats"><span>Personal best<strong>{bestScore.toLocaleString()}</strong></span><span>Levels completed<strong>{scoring.level - 1}</strong></span><span>Sequences<strong>{(scoring.level - 1) * 8 + game.completed}</strong></span><span>Moves<strong>{scoring.totalMoves}</strong></span><span>Total time<strong>{Math.floor((scoring.finalTotalSeconds ?? scoring.totalSeconds) / 60)}:{String((scoring.finalTotalSeconds ?? scoring.totalSeconds) % 60).padStart(2, "0")}</strong></span></div>
+          {scoring.newBest && <p className="new-best-label">New personal best</p>}
+          <button className="menu-button menu-button-primary" type="button" onClick={backToMenu}>Back to menu</button>
+          <button className="menu-button menu-button-secondary" type="button" onClick={() => newGame()}>Start new game</button>
+        </section>
+      </main>
+    );
+  }
+
+  return (
+    <main className="app-shell">
+      <header className="topbar">
+        <a className="brand" href="#" onClick={(event) => event.preventDefault()} aria-label="Spider Solitaire home">
+          <span className="brand-mark" aria-hidden="true">♠</span>
+          <span>solitaire<span className="brand-accent">club</span></span>
+        </a>
+        <div className="topbar-note"><span className="live-dot" /> A little break, well played.</div>
+      </header>
+
+      <section className="game-wrap" aria-label="Spider Solitaire game">
+        <div className="game-heading">
+          <div>
+            <p className="eyebrow">THE CLASSIC CARD GAME</p>
+            <h1>Spider Solitaire</h1>
+            <p className="subtitle">Clear the board, one sequence at a time.</p>
+          </div>
+        </div>
+
+        <section className="game-panel">
+          <div className="toolbar">
+            <div className="stats">
+              <div className="stat"><span className="stat-label">RUN SCORE</span><strong>{scoring.total.toLocaleString()}</strong></div>
+              <span className="stat-divider" />
+              <div className="stat"><span className="stat-label">LEVEL {scoring.level} · ×{scoring.level}</span><strong>{calculateBoardScore(game.piles, scoredRevealIds.current, scoring.sequences, scoring.level).total.toLocaleString()}</strong></div>
+              <span className="stat-divider" />
+              <div className="stat"><span className="stat-label">MOVES</span><strong>{game.moves}</strong></div>
+              <span className="stat-divider" />
+              <div className="stat"><span className="stat-label">TIME</span><strong>{Math.floor(scoring.seconds / 60)}:{String(scoring.seconds % 60).padStart(2, "0")}</strong></div>
+              <span className="stat-divider" />
+              <div className="stat"><span className="stat-label">COMPLETED</span><strong>{game.completed}<small> / 8</small></strong></div>
+            </div>
+            <div className="game-actions">
+              <button className="hint-button" type="button" onClick={showHint} disabled={scoring.gameOver}>Hint</button>
+              <button className="undo-button" type="button" onClick={undo} disabled={history.length === 0 || scoring.gameOver}>
+                <span aria-hidden="true">↶</span> Undo
+              </button>
+              <button className="new-game-button" type="button" onClick={() => newGame()}>
+                <span aria-hidden="true">＋</span> New game
+              </button>
+            </div>
+          </div>
+
+          <div className="felt">
+            <div className="tableau-top">
+              <div className="stock-area">
+                <button
+                  type="button"
+                  className={`stock-pile ${game.stock.length === 0 ? "stock-empty" : ""} ${hint?.type === "deal" ? "hint-deal" : ""}`}
+                  onClick={dealFromStock}
+                  disabled={game.stock.length < 10 || emptyColumnCount > 0}
+                  aria-label={emptyColumnCount > 0
+                    ? `Cannot deal: fill ${emptyColumnCount} empty columns first, ${remainingDeals} deals remaining`
+                    : `Deal from stock, ${remainingDeals} deals remaining`}
+                  title={emptyColumnCount > 0 ? "Fill every empty column before dealing" : "Deal one card to each column"}
+                >
+                  {Array.from({ length: Math.min(5, remainingDeals) }, (_, index) => (
+                    <span className="stock-card" key={index} style={{ left: `${index * 4}px`, top: `${index * 2}px`, zIndex: index + 1 }}>
+                      <img className="card-art card-back-art" src={CARD_BACK} alt="" draggable="false" />
+                    </span>
+                  ))}
+                  {game.stock.length === 0 && <span className="stock-empty-mark">↻</span>}
+                </button>
+                <span className="stock-count">{remainingDeals ? `${remainingDeals} deals` : "No stock"}</span>
+                {emptyColumnCount > 0 && <span className="stock-rule-note">Fill {emptyColumnCount} empty {emptyColumnCount === 1 ? "column" : "columns"}</span>}
+              </div>
+              <div className="completed-area" aria-label={`${game.completed} completed sequences`}>
+                <span className="completed-label">COMPLETED SEQUENCES</span>
+                <div className="sequence-slots">
+                  {Array.from({ length: 8 }, (_, index) => (
+                    <span className={`sequence-slot ${index < game.completed ? "sequence-complete" : ""}`} key={index}>
+                      {index < game.completed ? <span>♠</span> : <span className="slot-suit">K<br />A</span>}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              <div className="stock-spacer" aria-hidden="true" />
+            </div>
+
+            <div className="board-scroll" aria-label="Tableau, scroll horizontally to see every column">
+              <div className="tableau">
+                {game.piles.map((pile, pileIndex) => (
+                  <div
+                    className={`tableau-column ${pile.length === 0 ? "column-empty" : ""} ${hint?.type === "move" && hint.target === pileIndex ? "hint-column-target" : ""}`}
+                    key={pileIndex}
+                    data-pile-index={pileIndex}
+                    style={{
+                        minHeight: `calc(140cqw + ${pile
+                        .slice(0, -1)
+                          .reduce((height, card) => height + (card.faceUp ? 22 : 14), 0)}cqw)`,
+                    }}
+                    onClick={() => moveToEmptyPile(pileIndex)}
+                    aria-label={`Column ${pileIndex + 1}`}
+                  >
+                    {pile.length === 0 && <span className="empty-placeholder">{pileIndex + 1}</span>}
+                    {pile.map((card, cardIndex) => {
+                      const top = pile
+                        .slice(0, cardIndex)
+                        .reduce((height, stackedCard) => height + (stackedCard.faceUp ? 22 : 14), 0);
+                      const canMoveFromHere = card.faceUp && isMovableRun(pile.slice(cardIndex));
+                      return (
+                        <Card
+                          key={card.id}
+                          card={card}
+                          stackIndex={cardIndex}
+                          pileLength={pile.length}
+                          pileIndex={pileIndex}
+                          top={top}
+                          illegalMove={card.faceUp && !canMoveFromHere}
+                          hintedSource={hint?.type === "move" && hint.source === pileIndex && cardIndex >= hint.cardIndex}
+                          hintedTarget={hint?.type === "move" && hint.target === pileIndex && cardIndex === pile.length - 1}
+                          dragging={dragging?.pileIndex === pileIndex && cardIndex >= dragging.cardIndex}
+                          dragOffset={dragging ? { x: dragging.dx, y: dragging.dy } : { x: 0, y: 0 }}
+                          onPointerDown={(event) => startCardDrag(event, pileIndex, cardIndex)}
+                          selected={selected?.pileIndex === pileIndex && cardIndex >= selected.cardIndex}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            selectOrMove(pileIndex, cardIndex);
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                ))}
+              </div>
+            </div>
+            {message && <div className="game-message" role="status">{message}</div>}
+          </div>
+
+          <footer className="game-footer">
+            <span><span className="help-icon">i</span> Build down from King to Ace. Complete a same-suit run to clear it.</span>
+            <span className="footer-hint">Drag a run, or tap it to auto-move for max points.</span>
+          </footer>
+        </section>
+        <p className="page-footnote">Take your time. There’s always another move to find.</p>
+      </section>
+    </main>
+  );
+}
+
+export default App;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
