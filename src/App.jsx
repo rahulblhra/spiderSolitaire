@@ -139,7 +139,8 @@ function Card({ card, selected, illegalMove, hintedSource, hintedTarget, draggin
 }
 
 function App() {
-  const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia("(max-width: 760px)").matches);
+  const [mobileLayout, setMobileLayout] = useState(() => window.matchMedia("(max-width: 700px)").matches);
+  const [boardMetrics, setBoardMetrics] = useState({ height: 0, columnWidth: 0 });
   const [screen, setScreen] = useState("home");
   const [suitCount, setSuitCount] = useState(1);
   const [game, setGame] = useState(() => createGame(1));
@@ -159,14 +160,31 @@ function App() {
   const dragRef = useRef(null);
   const suppressClick = useRef(false);
   const flightRef = useRef([]);
+  const boardViewportRef = useRef(null);
   const levelStartedAt = useRef(Date.now());
 
   useEffect(() => {
-    const mediaQuery = window.matchMedia("(max-width: 760px)");
+    const mediaQuery = window.matchMedia("(max-width: 700px)");
     const updateLayout = () => setMobileLayout(mediaQuery.matches);
     mediaQuery.addEventListener("change", updateLayout);
     return () => mediaQuery.removeEventListener("change", updateLayout);
   }, []);
+
+  useLayoutEffect(() => {
+    const board = boardViewportRef.current;
+    if (!board) return undefined;
+    const updateMetrics = () => {
+      const columnWidth = board.querySelector(".tableau-column")?.clientWidth || board.clientWidth / 10;
+      const height = board.clientHeight;
+      setBoardMetrics((previous) => previous.height === height && previous.columnWidth === columnWidth
+        ? previous
+        : { height, columnWidth });
+    };
+    updateMetrics();
+    const observer = new ResizeObserver(updateMetrics);
+    observer.observe(board);
+    return () => observer.disconnect();
+  }, [screen]);
 
   useEffect(() => {
     let active = true;
@@ -449,11 +467,9 @@ function App() {
       pileIndex,
       cardIndex,
       pointerId: event.pointerId,
-      pointerType: event.pointerType,
       startX: event.clientX,
       startY: event.clientY,
       moved: false,
-      scrolling: false,
     };
   };
 
@@ -463,15 +479,6 @@ function App() {
       if (!drag || drag.pointerId !== event.pointerId) return;
       if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 8) {
         drag.moved = true;
-        if (drag.pointerType === "touch" && Math.abs(event.clientX - drag.startX) > Math.abs(event.clientY - drag.startY)) {
-          drag.scrolling = true;
-          drag.board = document.querySelector(".board-scroll");
-          drag.startScrollLeft = drag.board?.scrollLeft ?? 0;
-        }
-      }
-      if (drag.scrolling) {
-        if (drag.board) drag.board.scrollLeft = drag.startScrollLeft - (event.clientX - drag.startX);
-        return;
       }
       if (drag.moved) setDragging({
         pileIndex: drag.pileIndex,
@@ -487,11 +494,6 @@ function App() {
       dragRef.current = null;
       setDragging(null);
       if (!drag.moved) return;
-      if (drag.scrolling) {
-        suppressClick.current = true;
-        window.setTimeout(() => { suppressClick.current = false; }, 350);
-        return;
-      }
 
       const targetElement = document.elementFromPoint(event.clientX, event.clientY)?.closest("[data-pile-index]");
       const targetPileIndex = targetElement ? Number(targetElement.dataset.pileIndex) : -1;
@@ -585,6 +587,19 @@ function App() {
     calculateTimePenalty(Math.floor((Date.now() - levelStartedAt.current) / 1000)),
   );
   const emptyColumnCount = game.piles.filter((pile) => pile.length === 0).length;
+  const faceUpStepBase = mobileLayout ? 55 : 38;
+  const faceDownStepBase = mobileLayout ? 32 : 28;
+  const tallestPileOffset = Math.max(0, ...game.piles.map((pile) => pile.slice(0, -1).reduce(
+    (height, card) => height + (card.faceUp ? faceUpStepBase : faceDownStepBase),
+    0,
+  )));
+  const cardHeightPx = boardMetrics.columnWidth * 1.4;
+  const availableOffsetPx = boardMetrics.height - 20 - cardHeightPx;
+  const offsetScale = boardMetrics.columnWidth && tallestPileOffset
+    ? Math.min(1, Math.max(0.01, availableOffsetPx / (tallestPileOffset * boardMetrics.columnWidth / 100)))
+    : 1;
+  const faceUpStep = Math.max(1.5, faceUpStepBase * offsetScale);
+  const faceDownStep = Math.max(1, faceDownStepBase * offsetScale);
 
   if (screen === "home") {
     return (
@@ -719,7 +734,7 @@ function App() {
               <div className="stock-spacer" aria-hidden="true" />
             </div>
 
-            <div className="board-scroll" aria-label="Tableau, scroll horizontally to see every column">
+            <div className="board-scroll" ref={boardViewportRef} aria-label="Tableau">
               <div className="tableau">
                 {game.piles.map((pile, pileIndex) => (
                   <div
@@ -729,7 +744,7 @@ function App() {
                     style={{
                       minHeight: `calc(140cqw + ${pile
                         .slice(0, -1)
-                        .reduce((height, card) => height + (card.faceUp ? (mobileLayout ? 55 : 38) : (mobileLayout ? 32 : 14)), 0)}cqw)`,
+                        .reduce((height, card) => height + (card.faceUp ? faceUpStep : faceDownStep), 0)}cqw)`,
                     }}
                     onClick={() => moveToEmptyPile(pileIndex)}
                     aria-label={`Column ${pileIndex + 1}`}
@@ -738,7 +753,7 @@ function App() {
                     {pile.map((card, cardIndex) => {
                       const top = pile
                         .slice(0, cardIndex)
-                        .reduce((height, stackedCard) => height + (stackedCard.faceUp ? (mobileLayout ? 55 : 38) : (mobileLayout ? 32 : 14)), 0);
+                        .reduce((height, stackedCard) => height + (stackedCard.faceUp ? faceUpStep : faceDownStep), 0);
                       const canMoveFromHere = card.faceUp && isMovableRun(pile.slice(cardIndex));
                       return (
                         <Card
