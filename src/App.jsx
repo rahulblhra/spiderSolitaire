@@ -373,9 +373,7 @@ function App() {
       return;
     }
     setHint({ type: "deal" });
-    setMessage(emptyColumnCount > 0
-      ? `Deal the next row after filling ${emptyColumnCount} empty ${emptyColumnCount === 1 ? "column" : "columns"}.`
-      : game.stock.length >= 10 ? "Deal the next row from the stock." : "No score-producing move remains.");
+    setMessage(game.stock.length >= 10 ? "Deal the next row from the stock." : "No score-producing move remains.");
   };
 
   const saveHistory = () => {
@@ -545,10 +543,6 @@ function App() {
   };
   const dealFromStock = () => {
     if (game.stock.length < 10) return;
-    if (game.piles.some((pile) => pile.length === 0)) {
-      setMessage("Fill every empty column before dealing from the stock.");
-      return;
-    }
 
     setHint(null);
     const nextGame = copyGame(game);
@@ -586,7 +580,6 @@ function App() {
     0,
     calculateTimePenalty(Math.floor((Date.now() - levelStartedAt.current) / 1000)),
   );
-  const emptyColumnCount = game.piles.filter((pile) => pile.length === 0).length;
   const faceUpStepBase = mobileLayout ? 55 : 38;
   const faceDownStepBase = mobileLayout ? 32 : 28;
   const tallestPileOffset = Math.max(0, ...game.piles.map((pile) => pile.slice(0, -1).reduce(
@@ -687,6 +680,36 @@ function App() {
               <span className="stat-divider" />
               <div className="stat"><span className="stat-label">COMPLETED</span><strong>{game.completed}<small> / 8</small></strong></div>
             </div>
+            <div className="tableau-top">
+              <div className="stock-area">
+                <button
+                  type="button"
+                  className={`stock-pile ${game.stock.length === 0 ? "stock-empty" : ""} ${hint?.type === "deal" ? "hint-deal" : ""}`}
+                  onClick={dealFromStock}
+                  disabled={game.stock.length < 10 || scoring.gameOver}
+                  aria-label={`Deal from stock, ${remainingDeals} deals remaining`}
+                  title="Deal one card to each column"
+                >
+                  {Array.from({ length: Math.min(5, remainingDeals) }, (_, index) => (
+                    <span className="stock-card" key={index} style={{ left: `${index * 4}px`, top: `${index * 2}px`, zIndex: index + 1 }}>
+                      <img className="card-art card-back-art" src={CARD_BACK} alt="" draggable="false" />
+                    </span>
+                  ))}
+                  {game.stock.length === 0 && <span className="stock-empty-mark">↻</span>}
+                </button>
+                <span className="stock-count">{remainingDeals ? `${remainingDeals} deals` : "No stock"}</span>
+              </div>
+              <div className="completed-area" aria-label={`${game.completed} completed sequences`}>
+                <span className="completed-label">COMPLETED SEQUENCES</span>
+                <div className="sequence-slots">
+                  {Array.from({ length: 8 }, (_, index) => (
+                    <span className={`sequence-slot ${index < game.completed ? "sequence-complete" : ""}`} key={index}>
+                      {index < game.completed ? <span>♠</span> : <span className="slot-suit">K<br />A</span>}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
             <div className="game-actions">
               <button className="hint-button" type="button" onClick={showHint} disabled={scoring.gameOver}>Hint</button>
               <button className="undo-button" type="button" onClick={undo} disabled={history.length === 0 || scoring.gameOver}>
@@ -699,41 +722,6 @@ function App() {
           </div>
 
           <div className="felt">
-            <div className="tableau-top">
-              <div className="stock-area">
-                <button
-                  type="button"
-                  className={`stock-pile ${game.stock.length === 0 ? "stock-empty" : ""} ${hint?.type === "deal" ? "hint-deal" : ""}`}
-                  onClick={dealFromStock}
-                  disabled={game.stock.length < 10 || emptyColumnCount > 0}
-                  aria-label={emptyColumnCount > 0
-                    ? `Cannot deal: fill ${emptyColumnCount} empty columns first, ${remainingDeals} deals remaining`
-                    : `Deal from stock, ${remainingDeals} deals remaining`}
-                  title={emptyColumnCount > 0 ? "Fill every empty column before dealing" : "Deal one card to each column"}
-                >
-                  {Array.from({ length: Math.min(5, remainingDeals) }, (_, index) => (
-                    <span className="stock-card" key={index} style={{ left: `${index * 4}px`, top: `${index * 2}px`, zIndex: index + 1 }}>
-                      <img className="card-art card-back-art" src={CARD_BACK} alt="" draggable="false" />
-                    </span>
-                  ))}
-                  {game.stock.length === 0 && <span className="stock-empty-mark">↻</span>}
-                </button>
-                <span className="stock-count">{remainingDeals ? `${remainingDeals} deals` : "No stock"}</span>
-                {emptyColumnCount > 0 && <span className="stock-rule-note">Fill {emptyColumnCount} empty {emptyColumnCount === 1 ? "column" : "columns"}</span>}
-              </div>
-              <div className="completed-area" aria-label={`${game.completed} completed sequences`}>
-                <span className="completed-label">COMPLETED SEQUENCES</span>
-                <div className="sequence-slots">
-                  {Array.from({ length: 8 }, (_, index) => (
-                    <span className={`sequence-slot ${index < game.completed ? "sequence-complete" : ""}`} key={index}>
-                      {index < game.completed ? <span>♠</span> : <span className="slot-suit">K<br />A</span>}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              <div className="stock-spacer" aria-hidden="true" />
-            </div>
-
             <div className="board-scroll" ref={boardViewportRef} aria-label="Tableau">
               <div className="tableau">
                 {game.piles.map((pile, pileIndex) => (
