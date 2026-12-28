@@ -599,6 +599,7 @@ function App() {
       pileIndex,
       cardIndex,
       pointerId: event.pointerId,
+      pointerType: event.pointerType,
       startX: event.clientX,
       startY: event.clientY,
       moved: false,
@@ -627,7 +628,8 @@ function App() {
     const onPointerMove = (event) => {
       const drag = dragRef.current;
       if (!drag || drag.pointerId !== event.pointerId) return;
-      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > 8) {
+      const dragThreshold = drag.pointerType === "touch" ? 14 : 8;
+      if (!drag.moved && Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) > dragThreshold) {
         drag.moved = true;
         drag.nodes.forEach(({ node }) => node.classList.add("card-dragging"));
       }
