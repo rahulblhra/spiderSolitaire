@@ -152,6 +152,10 @@ function App() {
   const [storageReady, setStorageReady] = useState(false);
   const [scoring, setScoring] = useState({ level: 1, total: 0, sequences: 0, seconds: 0, totalSeconds: 0, totalMoves: 0, gameOver: false });
   const [sequenceFlights, setSequenceFlights] = useState([]);
+  const [levelTransition, setLevelTransition] = useState(null);
+  const [gameOverAnnouncement, setGameOverAnnouncement] = useState(false);
+  const pendingLevelTransition = useRef(null);
+  const pendingNextLevel = useRef(null);
   const revealedIds = useRef(new Set(game.piles.flat().filter((card) => card.faceUp).map((card) => card.id)));
   const scoredRevealIds = useRef(new Set());
   const awardedRuns = useRef(new Set());
@@ -160,7 +164,40 @@ function App() {
   const suppressClick = useRef(false);
   const flightRef = useRef([]);
   const boardViewportRef = useRef(null);
-  const levelStartedAt = useRef(Date.now());
+  const elapsedMs = useRef(0);
+  const activeSince = useRef(null);
+  const pageActive = useRef(!document.hidden && document.hasFocus());
+  const getElapsedSeconds = () => Math.floor((elapsedMs.current + (activeSince.current === null ? 0 : Date.now() - activeSince.current)) / 1000);
+  const pauseClock = () => {
+    if (activeSince.current === null) return;
+    elapsedMs.current += Date.now() - activeSince.current;
+    activeSince.current = null;
+  };
+  const resumeClock = () => {
+    if (screen === "game" && !scoring.gameOver && pageActive.current && activeSince.current === null) activeSince.current = Date.now();
+  };
+
+  useEffect(() => {
+    const syncPageActivity = () => {
+      pageActive.current = !document.hidden && document.hasFocus();
+      if (pageActive.current) resumeClock();
+      else pauseClock();
+    };
+    document.addEventListener("visibilitychange", syncPageActivity);
+    window.addEventListener("focus", syncPageActivity);
+    window.addEventListener("blur", syncPageActivity);
+    syncPageActivity();
+    return () => {
+      document.removeEventListener("visibilitychange", syncPageActivity);
+      window.removeEventListener("focus", syncPageActivity);
+      window.removeEventListener("blur", syncPageActivity);
+    };
+  }, [screen, scoring.gameOver]);
+
+  useEffect(() => {
+    if (screen === "game" && !scoring.gameOver) resumeClock();
+    else pauseClock();
+  }, [screen, scoring.gameOver]);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia("(max-width: 700px)");
@@ -168,6 +205,33 @@ function App() {
     mediaQuery.addEventListener("change", updateLayout);
     return () => mediaQuery.removeEventListener("change", updateLayout);
   }, []);
+
+  useEffect(() => {
+    if (!levelTransition) return undefined;
+    const timeout = window.setTimeout(() => {
+      setLevelTransition((current) => {
+        if (!current) return null;
+        return current.phase === "complete" ? { ...current, phase: "next" } : null;
+      });
+    }, levelTransition.phase === "complete" ? 1400 : 950);
+    return () => window.clearTimeout(timeout);
+  }, [levelTransition]);
+
+  useEffect(() => {
+    if (levelTransition?.phase !== "next" || !pendingNextLevel.current) return;
+    const next = pendingNextLevel.current;
+    pendingNextLevel.current = null;
+    awardedRuns.current = new Set();
+    scoredRevealIds.current = new Set();
+    gameOverProcessed.current = false;
+    elapsedMs.current = 0;
+    activeSince.current = pageActive.current ? Date.now() : null;
+    revealedIds.current = new Set(next.game.piles.flat().filter((card) => card.faceUp).map((card) => card.id));
+    setGame(next.game);
+    setHistory([]);
+    setScoring(next.scoring);
+    setMessage("New level started");
+  }, [levelTransition]);
 
   useLayoutEffect(() => {
     const board = boardViewportRef.current;
@@ -206,7 +270,7 @@ function App() {
 
   useEffect(() => {
     if (screen !== "game" || scoring.gameOver) return undefined;
-    const timer = window.setInterval(() => setScoring((current) => current.gameOver ? current : ({ ...current, seconds: Math.floor((Date.now() - levelStartedAt.current) / 1000) })), 1000);
+    const timer = window.setInterval(() => setScoring((current) => current.gameOver ? current : ({ ...current, seconds: getElapsedSeconds() })), 1000);
     return () => window.clearInterval(timer);
   }, [screen]);
 
@@ -249,7 +313,7 @@ function App() {
     return points;
   };
 
-  const captureSequenceFlights = (runs, completedBefore, fallbackRect = null) => runs.flatMap((run, runIndex) => {
+  const captureSequenceFlights = (runs, completedBefore, fallbackRect = null, landingRects = null) => runs.flatMap((run, runIndex) => {
     const targetNode = document.querySelector(`[data-sequence-slot="${completedBefore + runIndex}"]`);
     const targetRect = targetNode?.getBoundingClientRect();
     if (!targetRect) return [];
@@ -260,6 +324,7 @@ function App() {
         id: `${card.id}-${completedBefore + runIndex}`,
         card,
         start: { left: cardRect.left, top: cardRect.top, width: cardRect.width, height: cardRect.height },
+        landing: landingRects?.get(card.id) || null,
         target: { left: targetRect.left, top: targetRect.top, width: targetRect.width, height: targetRect.height },
         delay: runIndex * run.length * 18 + cardIndex * 18,
       }];
@@ -269,7 +334,7 @@ function App() {
   const endGame = () => {
     if (gameOverProcessed.current) return;
     gameOverProcessed.current = true;
-    const elapsed = Math.floor((Date.now() - levelStartedAt.current) / 1000);
+    const elapsed = getElapsedSeconds();
     const penalty = calculateTimePenalty(elapsed);
     const finalized = calculateLevelScore(
       calculateBoardScore(game.piles, scoredRevealIds.current, scoring.sequences, scoring.level).total,
@@ -294,30 +359,39 @@ function App() {
     }).catch(() => {});
     deleteGameData("activeRun").catch(() => {});
     setSavedRun(null);
-    setScreen("gameover");
-    setMessage("Game over · No scoring moves remain");
+    setGameOverAnnouncement(true);
+    window.setTimeout(() => {
+      setGameOverAnnouncement(false);
+      setScreen("gameover");
+    }, 1000);
   };
 
   const finishTurn = (nextGame) => {
-    const elapsed = Math.floor((Date.now() - levelStartedAt.current) / 1000);
+    const elapsed = getElapsedSeconds();
     setScoring((current) => ({ ...current, totalMoves: current.totalMoves + 1 }));
     if (nextGame.completed === 8) {
       flightRef.current = [];
+      pendingLevelTransition.current = { phase: "complete", completedLevel: scoring.level, nextLevel: scoring.level + 1 };
       const penalty = calculateTimePenalty(elapsed);
-      let finalized = 0;
-      setScoring((current) => {
-        finalized = calculateLevelScore(calculateBoardScore(nextGame.piles, scoredRevealIds.current, current.sequences, current.level).total, 0, penalty);
-        return { level: current.level + 1, total: current.total + finalized, sequences: 0, seconds: 0, totalSeconds: current.totalSeconds + elapsed, totalMoves: current.totalMoves, gameOver: false };
-      });
-      awardedRuns.current = new Set();
-      scoredRevealIds.current = new Set();
-      gameOverProcessed.current = false;
-      levelStartedAt.current = Date.now();
+      pauseClock();
       const nextLevelGame = createGame(suitCount);
-      revealedIds.current = new Set(nextLevelGame.piles.flat().filter((card) => card.faceUp).map((card) => card.id));
-      setGame(nextLevelGame);
+      pendingNextLevel.current = { game: nextLevelGame, scoring: null };
+      setScoring((current) => {
+        const finalized = calculateLevelScore(calculateBoardScore(nextGame.piles, scoredRevealIds.current, current.sequences, current.level).total, 0, penalty);
+        pendingNextLevel.current.scoring = {
+          level: current.level + 1,
+          total: current.total + finalized,
+          sequences: 0,
+          seconds: 0,
+          totalSeconds: current.totalSeconds + elapsed,
+          totalMoves: current.totalMoves,
+          gameOver: false,
+        };
+        return { ...current, total: current.total + finalized, seconds: elapsed, totalSeconds: current.totalSeconds + elapsed };
+      });
+      setGame(nextGame);
       setHistory([]);
-      setMessage(`Level complete · −${penalty} time · +${finalized.toLocaleString()} level score`);
+      setMessage(`Level complete · −${penalty} time`);
       return;
     }
     setGame(nextGame);
@@ -334,6 +408,10 @@ function App() {
     }
   }, [game, scoring.gameOver, scoring.sequences, scoring.level, screen]);
   const newGame = (count = suitCount) => {
+    setLevelTransition(null);
+    setGameOverAnnouncement(false);
+    pendingLevelTransition.current = null;
+    pendingNextLevel.current = null;
     setSuitCount(count);
     const freshGame = createGame(count);
     setGame(freshGame);
@@ -347,7 +425,8 @@ function App() {
     scoredRevealIds.current = new Set();
     awardedRuns.current = new Set();
     gameOverProcessed.current = false;
-    levelStartedAt.current = Date.now();
+    elapsedMs.current = 0;
+    activeSince.current = pageActive.current ? Date.now() : null;
     setScreen("game");
   };
 
@@ -361,7 +440,8 @@ function App() {
     scoredRevealIds.current = new Set(savedRun.scoredRevealIds || []);
     awardedRuns.current = new Set(savedRun.awardedRuns || []);
     gameOverProcessed.current = false;
-    levelStartedAt.current = Date.now() - (savedRun.scoring.seconds || 0) * 1000;
+    elapsedMs.current = (savedRun.scoring.seconds || 0) * 1000;
+    activeSince.current = pageActive.current ? Date.now() : null;
     setSelected(null);
     setHint(null);
     setMessage("");
@@ -370,11 +450,14 @@ function App() {
 
   const openSettings = () => setScreen("settings");
   const backToMenu = () => {
+    setLevelTransition(null);
+    pendingLevelTransition.current = null;
+    pendingNextLevel.current = null;
     if (screen === "game" && !scoring.gameOver) {
       const snapshot = {
         game,
         history,
-        scoring: { ...scoring, seconds: Math.floor((Date.now() - levelStartedAt.current) / 1000) },
+        scoring: { ...scoring, seconds: getElapsedSeconds() },
         suitCount,
         revealedIds: [...revealedIds.current],
         scoredRevealIds: [...scoredRevealIds.current],
@@ -431,8 +514,23 @@ function App() {
     nextGame.piles[targetPileIndex].push(...moved);
     const revealed = revealTopCard(nextSource);
     nextGame.moves += 1;
+    const columnNode = document.querySelector(`.tableau-column[data-pile-index="${targetPileIndex}"]`);
+    const columnRect = columnNode?.getBoundingClientRect();
+    const landingRects = new Map();
+    if (columnRect) {
+      let offset = 0;
+      nextGame.piles[targetPileIndex].forEach((card) => {
+        landingRects.set(card.id, {
+          left: columnRect.left,
+          top: columnRect.top + (offset * columnRect.width / 100),
+          width: columnRect.width,
+          height: columnRect.width * 1.4,
+        });
+        offset += card.faceUp ? faceUpStep : faceDownStep;
+      });
+    }
     const { removedRuns, revealedCards } = clearCompletedRuns(nextGame);
-    setSequenceFlights(nextGame.completed === 8 ? [] : captureSequenceFlights(removedRuns, game.completed));
+    setSequenceFlights(captureSequenceFlights(removedRuns, game.completed, null, landingRects));
     setMessage("");
     rewardReveal(revealed);
     revealedCards.forEach(rewardReveal);
@@ -610,6 +708,13 @@ function App() {
       const animations = sequenceFlights.flatMap((flight) => {
         const node = document.querySelector(`[data-sequence-flight="${flight.id}"]`);
         if (!node?.animate) return [];
+        if (flight.landing) return [node.animate(
+          [
+            { transform: "translate(0, 0) scale(1, 1)", opacity: 1 },
+            { transform: `translate(${flight.landing.left - flight.start.left}px, ${flight.landing.top - flight.start.top}px) scale(${flight.landing.width / flight.start.width}, ${flight.landing.height / flight.start.height})`, opacity: 1 },
+          ],
+          { duration: 260, easing: "cubic-bezier(.2,.75,.25,1)", fill: "forwards" },
+        )];
         const dx = flight.target.left - flight.start.left;
         const dy = flight.target.top - flight.start.top;
         return [node.animate(
@@ -625,12 +730,43 @@ function App() {
         return;
       }
       Promise.all(animations.map((animation) => animation.finished.catch(() => undefined)))
-        .then(() => { if (!cancelled) setSequenceFlights([]); });
+        .then(() => {
+          if (cancelled) return;
+          const completionAnimations = sequenceFlights.flatMap((flight) => {
+            const node = document.querySelector(`[data-sequence-flight="${flight.id}"]`);
+            if (!flight.landing || !node?.animate) return [];
+            return [node.animate(
+              [
+                {
+                  transform: `translate(${flight.landing.left - flight.start.left}px, ${flight.landing.top - flight.start.top}px) scale(${flight.landing.width / flight.start.width}, ${flight.landing.height / flight.start.height})`,
+                  opacity: 1,
+                },
+                {
+                  transform: `translate(${flight.target.left - flight.start.left}px, ${flight.target.top - flight.start.top}px) scale(${flight.target.width / flight.start.width}, ${flight.target.height / flight.start.height})`,
+                  opacity: .65,
+                },
+              ],
+              { duration: 460, delay: flight.delay, easing: "cubic-bezier(.2,.75,.25,1)", fill: "forwards" },
+            )];
+          });
+          if (!completionAnimations.length) {
+            setSequenceFlights([]);
+            return;
+          }
+          Promise.all(completionAnimations.map((animation) => animation.finished.catch(() => undefined)))
+            .then(() => { if (!cancelled) setSequenceFlights([]); });
+        });
     });
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(frame);
     };
+  }, [sequenceFlights]);
+
+  useEffect(() => {
+    if (sequenceFlights.length || !pendingLevelTransition.current) return;
+    setLevelTransition(pendingLevelTransition.current);
+    pendingLevelTransition.current = null;
   }, [sequenceFlights]);
 
   const moveToEmptyPile = (pileIndex) => {
@@ -653,7 +789,7 @@ function App() {
       : [];
     nextGame.moves += 1;
     const { removedRuns, revealedCards } = clearCompletedRuns(nextGame);
-    setSequenceFlights(nextGame.completed === 8 ? [] : captureSequenceFlights(removedRuns, game.completed, stockRect));
+    setSequenceFlights(captureSequenceFlights(removedRuns, game.completed, stockRect));
     dealt.forEach(rewardReveal);
     revealedCards.forEach(rewardReveal);
     rewardRuns(removedRuns);
@@ -674,10 +810,10 @@ function App() {
   const visibleFinalScore = scoring.finalScore ?? scoring.total + calculateLevelScore(
     calculateBoardScore(game.piles, scoredRevealIds.current, scoring.sequences, scoring.level).total,
     0,
-    calculateTimePenalty(Math.floor((Date.now() - levelStartedAt.current) / 1000)),
+    calculateTimePenalty(getElapsedSeconds()),
   );
   const faceUpStepBase = mobileLayout ? 55 : 38;
-  const faceDownStepBase = mobileLayout ? 32 : 28;
+  const faceDownStepBase = mobileLayout ? 22 : 19;
   const tallestPileOffset = Math.max(0, ...game.piles.map((pile) => pile.slice(0, -1).reduce(
     (height, card) => height + (card.faceUp ? faceUpStepBase : faceDownStepBase),
     0,
@@ -721,24 +857,6 @@ function App() {
             {[1, 2, 4].map((count) => <button type="button" key={count} className={suitCount === count ? "difficulty-active" : ""} aria-pressed={suitCount === count} onClick={() => chooseSuitCount(count)}>{count} {count === 1 ? "suit" : "suits"}</button>)}
           </div>
           <button className="menu-button menu-button-primary" type="button" onClick={backToMenu}>Back to menu</button>
-        </section>
-      </main>
-    );
-  }
-
-  if (screen === "gameover") {
-    return (
-      <main className="app-shell menu-shell">
-        <header className="topbar"><a className="brand" href="#" onClick={(event) => event.preventDefault()}><span className="brand-mark">♠</span><span>solitaire<span className="brand-accent">club</span></span></a></header>
-        <section className="menu-card result-card">
-          <p className="eyebrow">RUN COMPLETE</p>
-          <h1>Game over</h1>
-          <p className="subtitle">No score-increasing moves remain.</p>
-          <div className="result-score"><span>YOUR SCORE</span><strong>{(scoring.finalScore ?? visibleFinalScore).toLocaleString()}</strong></div>
-          <div className="result-stats"><span>Personal best<strong>{bestScore.toLocaleString()}</strong></span><span>Levels completed<strong>{scoring.level - 1}</strong></span><span>Sequences<strong>{(scoring.level - 1) * 8 + game.completed}</strong></span><span>Moves<strong>{scoring.totalMoves}</strong></span><span>Total time<strong>{Math.floor((scoring.finalTotalSeconds ?? scoring.totalSeconds) / 60)}:{String((scoring.finalTotalSeconds ?? scoring.totalSeconds) % 60).padStart(2, "0")}</strong></span></div>
-          {scoring.newBest && <p className="new-best-label">New personal best</p>}
-          <button className="menu-button menu-button-primary" type="button" onClick={backToMenu}>Back to menu</button>
-          <button className="menu-button menu-button-secondary" type="button" onClick={() => newGame()}>Start new game</button>
         </section>
       </main>
     );
@@ -831,7 +949,6 @@ function App() {
                     onClick={() => moveToEmptyPile(pileIndex)}
                     aria-label={`Column ${pileIndex + 1}`}
                   >
-                    {pile.length === 0 && <span className="empty-placeholder">{pileIndex + 1}</span>}
                     {pile.map((card, cardIndex) => {
                       const top = pile
                         .slice(0, cardIndex)
@@ -878,6 +995,34 @@ function App() {
                 </div>
               ))}
             </div>
+          )}
+          {levelTransition && (
+            <div className={`level-transition level-transition-${levelTransition.phase}`} role="status" aria-live="polite">
+              <div className="level-transition-card" key={levelTransition.phase}>
+                <span className="level-transition-mark" aria-hidden="true">♠</span>
+                <p className="eyebrow">{levelTransition.phase === "complete" ? "LEVEL COMPLETE" : "NEW LEVEL"}</p>
+                <h2>{levelTransition.phase === "complete" ? `Level ${levelTransition.completedLevel} complete` : `Level ${levelTransition.nextLevel}`}</h2>
+                <p>{levelTransition.phase === "complete" ? "All eight sequences cleared" : "New deal started. Good luck!"}</p>
+                <div className="level-transition-progress"><span /></div>
+              </div>
+            </div>
+          )}
+          {screen === "gameover" && (
+            <div className="gameover-overlay" role="dialog" aria-modal="true" aria-labelledby="gameover-title">
+              <section className="menu-card result-card gameover-card">
+                <p className="eyebrow">RUN COMPLETE</p>
+                <h1 id="gameover-title">Game over</h1>
+                <p className="subtitle">No score-increasing moves remain.</p>
+                <div className="result-score"><span>YOUR SCORE</span><strong>{(scoring.finalScore ?? visibleFinalScore).toLocaleString()}</strong></div>
+                <div className="result-stats"><span>Personal best<strong>{bestScore.toLocaleString()}</strong></span><span>Levels completed<strong>{scoring.level - 1}</strong></span><span>Sequences<strong>{(scoring.level - 1) * 8 + game.completed}</strong></span><span>Moves<strong>{scoring.totalMoves}</strong></span><span>Total time<strong>{Math.floor((scoring.finalTotalSeconds ?? scoring.totalSeconds) / 60)}:{String((scoring.finalTotalSeconds ?? scoring.totalSeconds) % 60).padStart(2, "0")}</strong></span></div>
+                {scoring.newBest && <p className="new-best-label">New personal best</p>}
+                <button className="menu-button menu-button-primary" type="button" onClick={backToMenu}>Back to menu</button>
+                <button className="menu-button menu-button-secondary" type="button" onClick={() => newGame()}>Start new game</button>
+              </section>
+            </div>
+          )}
+          {gameOverAnnouncement && (
+            <div className="gameover-announcement" role="status" aria-live="assertive">No legal moves remain</div>
           )}
 
         </section>
