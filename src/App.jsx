@@ -157,6 +157,7 @@ function App() {
   const pendingLevelTransition = useRef(null);
   const pendingNextLevel = useRef(null);
   const pendingSequenceReveals = useRef([]);
+  const gameOverTimeout = useRef(null);
   const revealedIds = useRef(new Set(game.piles.flat().filter((card) => card.faceUp).map((card) => card.id)));
   const scoredRevealIds = useRef(new Set());
   const awardedRuns = useRef(new Set());
@@ -358,7 +359,7 @@ function App() {
     deleteGameData("activeRun").catch(() => {});
     setSavedRun(null);
     setGameOverAnnouncement(true);
-    window.setTimeout(() => {
+    gameOverTimeout.current = window.setTimeout(() => {
       setGameOverAnnouncement(false);
       setScreen("gameover");
     }, 1000);
@@ -408,10 +409,14 @@ function App() {
     }
   }, [game, scoring.gameOver, scoring.sequences, scoring.level, screen]);
   const newGame = (count = suitCount) => {
+    window.clearTimeout(gameOverTimeout.current);
+    gameOverTimeout.current = null;
     setLevelTransition(null);
     setGameOverAnnouncement(false);
     pendingLevelTransition.current = null;
     pendingNextLevel.current = null;
+    pendingSequenceReveals.current = [];
+    setSequenceFlights([]);
     setSuitCount(count);
     const freshGame = createGame(count);
     setGame(freshGame);
@@ -432,6 +437,14 @@ function App() {
 
   const continueGame = () => {
     if (!savedRun) return;
+    window.clearTimeout(gameOverTimeout.current);
+    gameOverTimeout.current = null;
+    setLevelTransition(null);
+    setGameOverAnnouncement(false);
+    pendingLevelTransition.current = null;
+    pendingNextLevel.current = null;
+    pendingSequenceReveals.current = [];
+    setSequenceFlights([]);
     setGame(savedRun.game);
     setHistory(savedRun.history || []);
     setScoring(savedRun.scoring);
@@ -450,22 +463,37 @@ function App() {
 
   const openSettings = () => setScreen("settings");
   const backToMenu = () => {
-    setLevelTransition(null);
-    pendingLevelTransition.current = null;
-    pendingNextLevel.current = null;
+    window.clearTimeout(gameOverTimeout.current);
+    gameOverTimeout.current = null;
     if (screen === "game" && !scoring.gameOver) {
+      const pendingNext = pendingNextLevel.current?.scoring ? pendingNextLevel.current : null;
+      const cardsToReveal = pendingNext ? [] : pendingSequenceReveals.current;
+      const revealIds = new Set(cardsToReveal.map((card) => card.id));
+      const savedGame = copyGame(pendingNext?.game || game);
+      savedGame.piles = savedGame.piles.map((pile) => pile.map((card) => revealIds.has(card.id) ? { ...card, faceUp: true } : card));
+      const savedScoring = pendingNext?.scoring || { ...scoring, seconds: getElapsedSeconds() };
       const snapshot = {
-        game,
-        history,
-        scoring: { ...scoring, seconds: getElapsedSeconds() },
+        game: savedGame,
+        history: pendingNext ? [] : history,
+        scoring: savedScoring,
         suitCount,
-        revealedIds: [...revealedIds.current],
-        scoredRevealIds: [...scoredRevealIds.current],
-        awardedRuns: [...awardedRuns.current],
+        revealedIds: pendingNext
+          ? savedGame.piles.flat().filter((card) => card.faceUp).map((card) => card.id)
+          : [...new Set([...revealedIds.current, ...revealIds])],
+        scoredRevealIds: pendingNext
+          ? []
+          : [...new Set([...scoredRevealIds.current, ...revealIds])],
+        awardedRuns: pendingNext ? [] : [...awardedRuns.current],
       };
       setSavedRun(snapshot);
       writeGameData("activeRun", snapshot).catch(() => {});
     }
+    setLevelTransition(null);
+    setGameOverAnnouncement(false);
+    pendingLevelTransition.current = null;
+    pendingNextLevel.current = null;
+    pendingSequenceReveals.current = [];
+    setSequenceFlights([]);
     setHint(null);
     setSelected(null);
     setMessage("");
@@ -478,6 +506,7 @@ function App() {
   };
 
   const showHint = () => {
+    if (sequenceFlights.length || pendingSequenceReveals.current.length) return;
     const move = getBestScoringMove(game.piles, scoredRevealIds.current, scoring.sequences, scoring.level);
     if (move) {
       setHint({ type: "move", ...move });
@@ -493,7 +522,7 @@ function App() {
   };
 
   const moveCards = (sourcePileIndex, cardIndex, targetPileIndex) => {
-    if (sourcePileIndex === targetPileIndex || scoring.gameOver) return false;
+    if (sourcePileIndex === targetPileIndex || scoring.gameOver || sequenceFlights.length || pendingSequenceReveals.current.length) return false;
     const sourcePile = game.piles[sourcePileIndex];
     const movingCards = sourcePile.slice(cardIndex);
     const targetPile = game.piles[targetPileIndex];
@@ -519,25 +548,29 @@ function App() {
     const landingRects = new Map();
     if (columnRect) {
       let offset = 0;
-      nextGame.piles[targetPileIndex].forEach((card) => {
+      const targetSteps = getPileSteps(nextGame.piles[targetPileIndex]);
+      nextGame.piles[targetPileIndex].forEach((card, index) => {
         landingRects.set(card.id, {
           left: columnRect.left,
           top: columnRect.top + (offset * columnRect.width / 100),
           width: columnRect.width,
           height: columnRect.width * 1.4,
         });
-        offset += card.faceUp ? faceUpStep : faceDownStep;
+        offset += targetSteps[index];
       });
     }
     const { removedRuns, revealedCards } = clearCompletedRuns(nextGame);
-    if (removedRuns.length && revealedCards.length) {
-      const hiddenIds = new Set(revealedCards.map((card) => card.id));
+    const delayedReveals = removedRuns.length
+      ? [...new Map([...revealedCards, ...(revealed ? [revealed] : [])].map((card) => [card.id, card])).values()]
+      : [];
+    if (delayedReveals.length) {
+      const hiddenIds = new Set(delayedReveals.map((card) => card.id));
       nextGame.piles = nextGame.piles.map((pile) => pile.map((card) => hiddenIds.has(card.id) ? { ...card, faceUp: false } : card));
-      pendingSequenceReveals.current.push(...revealedCards);
+      pendingSequenceReveals.current.push(...delayedReveals);
     }
     setSequenceFlights(captureSequenceFlights(removedRuns, game.completed, null, landingRects));
     setMessage("");
-    rewardReveal(revealed);
+    if (!removedRuns.length) rewardReveal(revealed);
     rewardRuns(removedRuns);
     saveHistory();
     finishTurn(nextGame);
@@ -546,6 +579,7 @@ function App() {
   };
 
   const selectOrMove = (pileIndex, cardIndex) => {
+    if (sequenceFlights.length || pendingSequenceReveals.current.length) return;
     if (suppressClick.current) {
       suppressClick.current = false;
       return;
@@ -592,7 +626,7 @@ function App() {
   };
 
   const startCardDrag = (event, pileIndex, cardIndex) => {
-    if (scoring.gameOver || !isMovableRun(game.piles[pileIndex].slice(cardIndex))) return;
+    if (scoring.gameOver || sequenceFlights.length || pendingSequenceReveals.current.length || !isMovableRun(game.piles[pileIndex].slice(cardIndex))) return;
     const movingCards = game.piles[pileIndex].slice(cardIndex);
     const nodes = movingCards.flatMap((card) => {
       const node = document.querySelector(`[data-card-id="${card.id}"]`);
@@ -791,7 +825,7 @@ function App() {
     if (selected) moveCards(selected.pileIndex, selected.cardIndex, pileIndex);
   };
   const dealFromStock = () => {
-    if (game.stock.length < 10) return;
+    if (game.stock.length < 10 || sequenceFlights.length || pendingSequenceReveals.current.length) return;
 
     setHint(null);
     const nextGame = copyGame(game);
@@ -821,7 +855,7 @@ function App() {
   };
 
   const undo = () => {
-    if (history.length === 0 || scoring.gameOver) return;
+    if (history.length === 0 || scoring.gameOver || sequenceFlights.length || pendingSequenceReveals.current.length) return;
     setGame(history[history.length - 1]);
     setHistory((previous) => previous.slice(0, -1));
     setSelected(null);
@@ -836,17 +870,26 @@ function App() {
   );
   const faceUpStepBase = mobileLayout ? 55 : 38;
   const faceDownStepBase = mobileLayout ? 22 : 19;
-  const tallestPileOffset = Math.max(0, ...game.piles.map((pile) => pile.slice(0, -1).reduce(
-    (height, card) => height + (card.faceUp ? faceUpStepBase : faceDownStepBase),
-    0,
-  )));
   const cardHeightPx = boardMetrics.columnWidth * 1.4;
   const availableOffsetPx = boardMetrics.height - 20 - cardHeightPx;
-  const offsetScale = boardMetrics.columnWidth && tallestPileOffset
-    ? Math.min(1, Math.max(0.01, availableOffsetPx / (tallestPileOffset * boardMetrics.columnWidth / 100)))
-    : 1;
-  const faceUpStep = Math.max(1.5, faceUpStepBase * offsetScale);
-  const faceDownStep = Math.max(1, faceDownStepBase * offsetScale);
+  const availableOffsetCqw = boardMetrics.columnWidth ? availableOffsetPx / boardMetrics.columnWidth * 100 : Infinity;
+  const getPileSteps = (pile) => {
+    const cardTypes = pile.map((card, index) => {
+      if (!card.faceUp) return "down";
+      return isMovableRun(pile.slice(index)) ? "playable" : "grey";
+    });
+    const fixedOffset = cardTypes.slice(0, -1).reduce((total, type) => total + (type === "playable" ? faceUpStepBase : type === "down" ? faceDownStepBase : 0), 0);
+    const greyCount = cardTypes.slice(0, -1).filter((type) => type === "grey").length;
+    const greyOffset = greyCount * faceUpStepBase;
+    const fullOffset = fixedOffset + greyOffset;
+    const compressionStart = availableOffsetCqw * 0.85;
+    const compressionTarget = availableOffsetCqw * 0.89;
+    const greyStep = greyCount > 0 && fullOffset > compressionStart
+      ? Math.max(12, faceUpStepBase - (fullOffset - compressionTarget) / greyCount)
+      : faceUpStepBase;
+    return cardTypes.map((type) => type === "down" ? faceDownStepBase : type === "grey" ? greyStep : faceUpStepBase);
+  };
+  const pileSteps = game.piles.map(getPileSteps);
 
   if (screen === "home") {
     return (
@@ -953,7 +996,7 @@ function App() {
                   type="button"
                   className={`stock-pile ${game.stock.length === 0 ? "stock-empty" : ""} ${hint?.type === "deal" ? "hint-deal" : ""}`}
                   onClick={dealFromStock}
-                  disabled={game.stock.length < 10 || scoring.gameOver}
+                  disabled={game.stock.length < 10 || scoring.gameOver || sequenceFlights.length > 0 || pendingSequenceReveals.current.length > 0}
                   aria-label={`Deal from stock, ${remainingDeals} deals remaining`}
                   title="Deal one card to each column"
                 >
@@ -978,8 +1021,8 @@ function App() {
               </div>
             </div>
             <div className="game-actions">
-              <button className="hint-button" type="button" onClick={showHint} disabled={scoring.gameOver}>Hint</button>
-              <button className="undo-button" type="button" onClick={undo} disabled={history.length === 0 || scoring.gameOver}>
+              <button className="hint-button" type="button" onClick={showHint} disabled={scoring.gameOver || sequenceFlights.length > 0 || pendingSequenceReveals.current.length > 0}>Hint</button>
+              <button className="undo-button" type="button" onClick={undo} disabled={history.length === 0 || scoring.gameOver || sequenceFlights.length > 0 || pendingSequenceReveals.current.length > 0}>
                 <span aria-hidden="true">↶</span> Undo
               </button>
             </div>
@@ -994,17 +1037,13 @@ function App() {
                     key={pileIndex}
                     data-pile-index={pileIndex}
                     style={{
-                      minHeight: `calc(140cqw + ${pile
-                        .slice(0, -1)
-                        .reduce((height, card) => height + (card.faceUp ? faceUpStep : faceDownStep), 0)}cqw)`,
+                      minHeight: `calc(140cqw + ${pileSteps[pileIndex].slice(0, -1).reduce((height, step) => height + step, 0)}cqw)`,
                     }}
                     onClick={() => moveToEmptyPile(pileIndex)}
                     aria-label={`Column ${pileIndex + 1}`}
                   >
                     {pile.map((card, cardIndex) => {
-                      const top = pile
-                        .slice(0, cardIndex)
-                        .reduce((height, stackedCard) => height + (stackedCard.faceUp ? faceUpStep : faceDownStep), 0);
+                      const top = pileSteps[pileIndex].slice(0, cardIndex).reduce((height, step) => height + step, 0);
                       const canMoveFromHere = card.faceUp && isMovableRun(pile.slice(cardIndex));
                       return (
                         <Card

@@ -100,7 +100,7 @@ h1 { margin: 0; color: #f7f3e9; font-family: "Playfair Display", Georgia, serif;
 .level-transition-next .level-transition-progress span { animation-duration: .95s; }
 .gameover-overlay { position: absolute; inset: 0; z-index: 1200; display: grid; place-items: center; overflow: auto; padding: 18px; background: #08130da8; backdrop-filter: blur(3px); animation: level-overlay-in .35s ease-out both; }
 .gameover-card { max-height: 100%; overflow: auto; animation: level-card-in .55s cubic-bezier(.18,.8,.25,1.15) both; }
-.gameover-announcement { position: absolute; inset: 0; z-index: 1190; display: grid; place-items: center; color: #fff9e9; font-size: clamp(22px, 4vw, 38px); font-weight: 700; text-shadow: 0 3px 14px #00170fd9, 0 1px 3px #00170f; animation: gameover-message-in .22s ease-out both; pointer-events: none; }
+.gameover-announcement { position: absolute; inset: 0; z-index: 1190; display: grid; place-items: center; color: #fff9e9; font-size: clamp(22px, 4vw, 38px); font-weight: 700; text-shadow: 0 3px 14px #00170fd9, 0 1px 3px #00170f; animation: gameover-message-in .22s ease-out both; pointer-events: auto; }
 @keyframes gameover-message-in { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: scale(1); } }
 @keyframes level-overlay-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes level-card-in { from { opacity: 0; transform: translateY(18px) scale(.94); } to { opacity: 1; transform: translateY(0) scale(1); } }
