@@ -159,6 +159,14 @@ h1 { margin: 0; color: #f7f3e9; font-family: "Playfair Display", Georgia, serif;
 .settings-options { display: flex; gap: 7px; margin: 0 0 18px; padding: 5px; border: 1px solid #ffffff14; border-radius: 10px; background: #0e1510; }
 .settings-options button { flex: 1; min-height: 42px; border: 0; border-radius: 7px; background: transparent; color: #aeb9ae; font: inherit; cursor: pointer; }
 .settings-options button.difficulty-active { background: #d8bd78; color: #20231b; font-weight: 700; }
+.settings-card { width: min(760px, calc(100% - 32px)); }
+.how-to-play { margin-top: 24px; padding-top: 20px; border-top: 1px solid #ffffff18; }
+.how-to-play > .eyebrow { margin-bottom: 6px; }
+.how-to-play h2 { margin: 0 0 14px; color: #f7f3e9; font-family: "Playfair Display", Georgia, serif; font-size: 26px; }
+.guide-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
+.guide-item { padding: 13px 14px; border: 1px solid #ffffff14; border-radius: 10px; background: #ffffff05; }
+.guide-item h3 { margin: 0 0 5px; color: #e4c775; font-size: 12px; }
+.guide-item p { margin: 0; color: #b7c1b7; font-size: 11px; line-height: 1.55; }
 .result-card .result-score { margin-top: 20px; }
 .result-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 0; margin: 16px 0 4px; }
 .result-stats span { display: flex; flex-direction: column; gap: 5px; padding: 12px 4px; border-bottom: 1px solid #ffffff12; color: #9ba89d; font-size: 11px; }
@@ -213,6 +221,8 @@ h1 { margin: 0; color: #f7f3e9; font-family: "Playfair Display", Georgia, serif;
   .game-footer { align-items: flex-start; flex-direction: column; padding: 11px 13px; gap: 7px; font-size: 10px; }
   .page-footnote { font-size: 10px; }
   .menu-card { padding: 28px 22px; }
+  .guide-grid { grid-template-columns: 1fr; }
+  .guide-item { padding: 12px; }
 }
 @media (min-width: 701px), (orientation: landscape) and (min-width: 600px) {
   .game-panel { display: grid; grid-template-columns: clamp(190px, 18vw, 280px) minmax(0, 1fr) clamp(180px, 17vw, 260px); grid-template-rows: auto minmax(0, 1fr) auto; }

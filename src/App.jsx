@@ -1,5 +1,5 @@
 ﻿import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { calculateBoardScore, calculateLevelScore, calculateRevealPoints, calculateSequencePoints, calculateTimePenalty } from "./scoring.js";
+import { calculateBoardScore, calculateLevelScore, calculateSequencePoints, calculateTimePenalty } from "./scoring.js";
 import { getBestMoveTarget, getBestScoringMove, hasScoringMove, isMovableRun } from "./gameRules.js";
 import { deleteGameData, readGameData, writeGameData } from "./persistence.js";
 
@@ -156,6 +156,7 @@ function App() {
   const [gameOverAnnouncement, setGameOverAnnouncement] = useState(false);
   const pendingLevelTransition = useRef(null);
   const pendingNextLevel = useRef(null);
+  const pendingSequenceReveals = useRef([]);
   const revealedIds = useRef(new Set(game.piles.flat().filter((card) => card.faceUp).map((card) => card.id)));
   const scoredRevealIds = useRef(new Set());
   const awardedRuns = useRef(new Set());
@@ -295,8 +296,6 @@ function App() {
     if (!card || revealedIds.current.has(card.id)) return;
     revealedIds.current.add(card.id);
     scoredRevealIds.current.add(card.id);
-    const points = calculateRevealPoints(card);
-    setMessage(`Card revealed +${points}`);
   };
 
   const rewardRuns = (runs) => {
@@ -309,7 +308,6 @@ function App() {
     if (!eligible.length) return 0;
     const points = eligible.reduce((sum, run) => sum + calculateSequencePoints(run, scoring.level), 0);
     setScoring((current) => ({ ...current, sequences: current.sequences + points }));
-    setMessage(`Sequence bonus +${points.toLocaleString()} (×${scoring.level})`);
     return points;
   };
 
@@ -401,6 +399,8 @@ function App() {
     if (
       screen === "game" &&
       !scoring.gameOver &&
+      !pendingLevelTransition.current &&
+      game.completed < 8 &&
       game.stock.length < 10 &&
       !hasScoringMove(game.piles, scoredRevealIds.current, scoring.sequences, scoring.level)
     ) {
@@ -530,10 +530,14 @@ function App() {
       });
     }
     const { removedRuns, revealedCards } = clearCompletedRuns(nextGame);
+    if (removedRuns.length && revealedCards.length) {
+      const hiddenIds = new Set(revealedCards.map((card) => card.id));
+      nextGame.piles = nextGame.piles.map((pile) => pile.map((card) => hiddenIds.has(card.id) ? { ...card, faceUp: false } : card));
+      pendingSequenceReveals.current.push(...revealedCards);
+    }
     setSequenceFlights(captureSequenceFlights(removedRuns, game.completed, null, landingRects));
     setMessage("");
     rewardReveal(revealed);
-    revealedCards.forEach(rewardReveal);
     rewardRuns(removedRuns);
     saveHistory();
     finishTurn(nextGame);
@@ -766,6 +770,18 @@ function App() {
   }, [sequenceFlights]);
 
   useEffect(() => {
+    if (sequenceFlights.length || !pendingSequenceReveals.current.length) return;
+    const cardsToReveal = pendingSequenceReveals.current.splice(0);
+    const idsToReveal = new Set(cardsToReveal.map((card) => card.id));
+    setGame((current) => {
+      const next = copyGame(current);
+      next.piles = next.piles.map((pile) => pile.map((card) => idsToReveal.has(card.id) ? { ...card, faceUp: true } : card));
+      return next;
+    });
+    cardsToReveal.forEach(rewardReveal);
+  }, [sequenceFlights]);
+
+  useEffect(() => {
     if (sequenceFlights.length || !pendingLevelTransition.current) return;
     setLevelTransition(pendingLevelTransition.current);
     pendingLevelTransition.current = null;
@@ -791,9 +807,13 @@ function App() {
       : [];
     nextGame.moves += 1;
     const { removedRuns, revealedCards } = clearCompletedRuns(nextGame);
+    if (removedRuns.length && revealedCards.length) {
+      const hiddenIds = new Set(revealedCards.map((card) => card.id));
+      nextGame.piles = nextGame.piles.map((pile) => pile.map((card) => hiddenIds.has(card.id) ? { ...card, faceUp: false } : card));
+      pendingSequenceReveals.current.push(...revealedCards);
+    }
     setSequenceFlights(captureSequenceFlights(removedRuns, game.completed, stockRect));
     dealt.forEach(rewardReveal);
-    revealedCards.forEach(rewardReveal);
     rewardRuns(removedRuns);
     saveHistory();
     finishTurn(nextGame);
@@ -858,6 +878,36 @@ function App() {
           <div className="settings-options" aria-label="Choose number of suits">
             {[1, 2, 4].map((count) => <button type="button" key={count} className={suitCount === count ? "difficulty-active" : ""} aria-pressed={suitCount === count} onClick={() => chooseSuitCount(count)}>{count} {count === 1 ? "suit" : "suits"}</button>)}
           </div>
+          <section className="how-to-play" aria-labelledby="how-to-play-title">
+            <p className="eyebrow">QUICK GUIDE</p>
+            <h2 id="how-to-play-title">How to play</h2>
+            <div className="guide-grid">
+              <article className="guide-item">
+                <h3>Goal</h3>
+                <p>Complete eight same-suit runs from King down to Ace. Each full run clears from the tableau.</p>
+              </article>
+              <article className="guide-item">
+                <h3>Move cards</h3>
+                <p>Build down one rank at a time. A same-suit descending run can move together; a single card can move onto any suit one rank higher. Empty columns accept any face-up card or movable run.</p>
+              </article>
+              <article className="guide-item">
+                <h3>Deal from stock</h3>
+                <p>Deal one face-up card to each of the ten columns. You need ten stock cards to deal, and you can deal even when a column is empty.</p>
+              </article>
+              <article className="guide-item">
+                <h3>Score</h3>
+                <p>Face-up cards score their rank value. A same-suit descending run of two or more scores the sum of its card values multiplied by the run length and current level. Once cards count as a run, their single-card points are removed.</p>
+              </article>
+              <article className="guide-item">
+                <h3>Levels and time</h3>
+                <p>Clear all eight runs to start the next level, which multiplies sequence points by the level number. Every ten seconds costs two points when the level is scored.</p>
+              </article>
+              <article className="guide-item">
+                <h3>Hints and undo</h3>
+                <p>Hint shows the move with the biggest score gain. If no scoring move is available, it points to the stock deal. Undo takes back your last move.</p>
+              </article>
+            </div>
+          </section>
           <button className="menu-button menu-button-primary" type="button" onClick={backToMenu}>Back to menu</button>
         </section>
       </main>
